@@ -49,4 +49,3 @@ if env.bool("CELERY_TASK_ALWAYS_EAGER", default=False):
 
 
 
-AIRBORNE_IMAGES_BUSINESS_ID = 2

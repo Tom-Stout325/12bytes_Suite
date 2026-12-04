@@ -33,6 +33,11 @@ from .services.dji import import_dji_upload
 from .services.dji.bulk import BulkDJIClassification, import_dji_batch
 from .services.locations import parse_takeoff_address
 
+from django.conf import settings
+
+
+
+
 STATE_RE = re.compile(r",\s*([A-Z]{2})(?:[, ]|$)")
 
 

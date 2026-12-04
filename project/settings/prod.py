@@ -2,6 +2,9 @@
 from .base import *  # noqa: F403
 from .base import env
 
+
+
+
 # ------------------------------------------------------------------------------
 # Core production toggles
 # ------------------------------------------------------------------------------
@@ -159,5 +162,3 @@ REST_FRAMEWORK["DEFAULT_RENDERER_CLASSES"] = (  # noqa: F405
 ROOT_URLCONF = "project.urls"
 WSGI_APPLICATION = "project.wsgi.application"
 
-
-AIRBORNE_IMAGES_BUSINESS_ID = 2
