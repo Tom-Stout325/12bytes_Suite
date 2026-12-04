@@ -765,15 +765,39 @@ def flight_map_view(request):
     })
 
 
-@xframe_options_exempt
 
+@xframe_options_exempt
 def flight_map_embed(request):
+    business_logs = FlightLog.objects.filter(
+        business_id=settings.AIRBORNE_IMAGES_BUSINESS_ID
+    )
+
     locations = list(
-        _business_logs(request)
+        business_logs
         .values("takeoff_latlong", "takeoff_address")
         .annotate(count=Count("id"))
         .exclude(takeoff_latlong__exact="")
+        .order_by("takeoff_address")
     )
-    states = {extract_state(loc.get("takeoff_address", "")) for loc in locations if extract_state(loc.get("takeoff_address", ""))}
-    cities = {loc.get("takeoff_address", "").strip() for loc in locations if loc.get("takeoff_address")}
-    return render(request, "flightlogs/map_embed.html", {"locations": locations, "num_states": len(states), "num_cities": len(cities)})
+
+    states = {
+        extract_state(location.get("takeoff_address", ""))
+        for location in locations
+        if extract_state(location.get("takeoff_address", ""))
+    }
+
+    cities = {
+        location.get("takeoff_address", "").strip()
+        for location in locations
+        if location.get("takeoff_address")
+    }
+
+    return render(
+        request,
+        "flightlogs/map_embed.html",
+        {
+            "locations": locations,
+            "num_states": len(states),
+            "num_cities": len(cities),
+        },
+    )
