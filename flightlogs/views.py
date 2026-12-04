@@ -766,7 +766,7 @@ def flight_map_view(request):
 
 
 @xframe_options_exempt
-@login_required
+
 def flight_map_embed(request):
     locations = list(
         _business_logs(request)

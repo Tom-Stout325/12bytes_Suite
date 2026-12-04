@@ -1,0 +1,367 @@
+{% extends "base.html" %}
+
+{% block title %}DJI TXT Data Reference{% endblock %}
+
+{% block content %}
+<style>
+  .dji-reference {
+    --dji-ink: #22303c;
+    --dji-muted: #66737f;
+    --dji-border: #d9e0e5;
+    --dji-surface: #ffffff;
+    --dji-soft: #f5f7f8;
+    --dji-accent: #789563;
+    --dji-warning: #9a6700;
+    color: var(--dji-ink);
+    margin: 0 auto;
+    max-width: 1100px;
+    padding: 1rem;
+  }
+
+  .dji-reference * { box-sizing: border-box; }
+
+  .dji-reference__header { margin-bottom: 1.25rem; }
+
+  .dji-reference__header h1 {
+    font-size: clamp(1.55rem, 5vw, 2.25rem);
+    line-height: 1.2;
+    margin: 0 0 .4rem;
+  }
+
+  .dji-reference__lede {
+    color: var(--dji-muted);
+    line-height: 1.6;
+    margin: 0;
+    max-width: 78ch;
+  }
+
+  .dji-reference__notice {
+    background: #fff8e6;
+    border-left: 4px solid #d69e2e;
+    border-radius: .35rem;
+    color: #624a12;
+    line-height: 1.55;
+    margin: 1rem 0 1.25rem;
+    padding: .85rem 1rem;
+  }
+
+  .dji-reference__grid {
+    display: grid;
+    gap: .85rem;
+    grid-template-columns: 1fr;
+  }
+
+  .dji-reference details {
+    background: var(--dji-surface);
+    border: 1px solid var(--dji-border);
+    border-radius: .55rem;
+    overflow: hidden;
+  }
+
+  .dji-reference summary {
+    align-items: center;
+    cursor: pointer;
+    display: flex;
+    font-size: 1rem;
+    font-weight: 700;
+    gap: .65rem;
+    justify-content: space-between;
+    list-style: none;
+    min-height: 3.25rem;
+    padding: .8rem 1rem;
+  }
+
+  .dji-reference summary::-webkit-details-marker { display: none; }
+  .dji-reference summary::after { color: var(--dji-accent); content: "+"; font-size: 1.4rem; }
+  .dji-reference details[open] summary::after { content: "−"; }
+  .dji-reference details[open] summary { border-bottom: 1px solid var(--dji-border); }
+
+  .dji-reference__body { padding: .35rem 1rem .85rem; }
+
+  .dji-reference ul {
+    line-height: 1.55;
+    margin: .55rem 0;
+    padding-left: 1.25rem;
+  }
+
+  .dji-reference li { margin: .25rem 0; }
+
+  .dji-reference__limitations {
+    background: var(--dji-soft);
+    border-radius: .4rem;
+    color: var(--dji-muted);
+    font-size: .93rem;
+    margin-top: .75rem;
+    padding: .7rem .8rem;
+  }
+
+  .dji-reference__limitations strong { color: var(--dji-warning); }
+
+  .dji-reference__sample {
+    background: var(--dji-soft);
+    border: 1px solid var(--dji-border);
+    border-radius: .55rem;
+    margin-top: 1.25rem;
+    padding: 1rem;
+  }
+
+  .dji-reference__sample h2 { font-size: 1.15rem; margin: 0 0 .5rem; }
+
+  .dji-reference__sample-grid {
+    display: grid;
+    gap: .4rem 1.5rem;
+    grid-template-columns: 1fr;
+    margin: 0;
+  }
+
+  .dji-reference__sample-grid div {
+    display: flex;
+    justify-content: space-between;
+    gap: 1rem;
+  }
+
+  .dji-reference__sample-grid dt { color: var(--dji-muted); }
+  .dji-reference__sample-grid dd { font-weight: 700; margin: 0; }
+
+  @media (min-width: 760px) {
+    .dji-reference { padding: 1.5rem; }
+    .dji-reference__grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .dji-reference__sample-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+
+  @media print {
+    .dji-reference details { break-inside: avoid; }
+    .dji-reference details:not([open]) > *:not(summary) { display: block; }
+    .dji-reference summary::after { display: none; }
+  }
+</style>
+
+<main class="dji-reference">
+  <header class="dji-reference__header">
+    <h1>DJI TXT Flight Log Data Reference</h1>
+    <p class="dji-reference__lede">
+      Information available from DJI TXT flight logs as observed in an audited,
+      successfully decrypted version 14 Mavic 4 Pro-context log using
+      <code>dji-log-parser</code> 0.5.7. Availability varies by aircraft,
+      controller, firmware, application, and log version.
+    </p>
+  </header>
+
+  <aside class="dji-reference__notice">
+    The original DJI TXT file should remain the authoritative archive. FlightPlan
+    should store useful summaries and meaningful state changes while generating
+    detailed telemetry traces from the source file only when needed.
+  </aside>
+
+  <section class="dji-reference__grid" aria-label="DJI TXT data categories">
+    <details open>
+      <summary>File and aircraft metadata</summary>
+      <div class="dji-reference__body"><ul>
+        <li>TXT format version and encryption status</li>
+        <li>Log start date, start time, and flight duration</li>
+        <li>Aircraft/product type code and recognized model identifier</li>
+        <li>Aircraft, battery, controller, and application identifiers when present</li>
+        <li>Firmware-dependent metadata and record-type inventory</li>
+        <li>Recognized and unknown raw record counts</li>
+      </ul><p class="dji-reference__limitations"><strong>Limitation:</strong> Parser 0.5.7 reports the audited Mavic 4 Pro-context aircraft as <code>Unknown(137)</code> because it predates a named enum for that model.</p></div>
+    </details>
+
+    <details open>
+      <summary>Position and flight path</summary>
+      <div class="dji-reference__body"><ul>
+        <li>Timestamped aircraft latitude and longitude</li>
+        <li>Takeoff and landing coordinates</li>
+        <li>Altitude relative to takeoff or recorded home point</li>
+        <li>Barometric or aircraft-reported altitude fields</li>
+        <li>Distance from home, total distance, and maximum distance</li>
+        <li>Horizontal and vertical speed</li>
+        <li>Aircraft heading, pitch, roll, and yaw</li>
+        <li>Flight paths suitable for KML and GeoJSON generation</li>
+      </ul></div>
+    </details>
+
+    <details>
+      <summary>GPS and navigation</summary>
+      <div class="dji-reference__body"><ul>
+        <li>GPS satellite count, validity, signal, and positioning quality</li>
+        <li>GPS degradation periods and positioning-mode changes</li>
+        <li>Home-point coordinates, state, and updates</li>
+        <li>Distance and direction relative to home</li>
+        <li>Navigation and compass-related state or warnings when available</li>
+      </ul></div>
+    </details>
+
+    <details>
+      <summary>Flight state and modes</summary>
+      <div class="dji-reference__body"><ul>
+        <li>Motor start and stop</li>
+        <li>Takeoff, airborne, landing, and flight-end states</li>
+        <li>Normal, Sport, Cine/Tripod-style, attitude, and positioning modes</li>
+        <li>Automated landing and return-to-home states</li>
+        <li>Timestamped mode and state transitions</li>
+      </ul></div>
+    </details>
+
+    <details>
+      <summary>Return-to-home and failsafes</summary>
+      <div class="dji-reference__body"><ul>
+        <li>RTH activation, cancellation, and related state changes</li>
+        <li>Automatic landing activity</li>
+        <li>Signal-loss and reconnection states</li>
+        <li>Possible failsafe activity and home-point status</li>
+        <li>RTH, navigation, and landing warnings when exposed</li>
+      </ul></div>
+    </details>
+
+    <details>
+      <summary>Movement and performance</summary>
+      <div class="dji-reference__body"><ul>
+        <li>Horizontal and vertical velocity</li>
+        <li>Maximum horizontal, ascent, and descent speeds</li>
+        <li>Aircraft attitude and motion changes over time</li>
+        <li>Total distance, maximum altitude, and maximum distance</li>
+        <li>Total and airborne duration</li>
+      </ul></div>
+    </details>
+
+    <details>
+      <summary>Pilot and controller inputs</summary>
+      <div class="dji-reference__body"><ul>
+        <li>Throttle, yaw, pitch, and roll stick positions</li>
+        <li>Timestamped controller inputs</li>
+        <li>Controller-display records</li>
+        <li>Commanded movement compared with aircraft response</li>
+        <li>Controller state and mode information where decoded</li>
+      </ul></div>
+    </details>
+
+    <details>
+      <summary>Aircraft link quality</summary>
+      <div class="dji-reference__body"><ul>
+        <li>OFDM link records</li>
+        <li>Uplink, downlink, and signal-strength indicators</li>
+        <li>Weak-link periods</li>
+        <li>Signal-loss and reconnection events</li>
+        <li>Communications state and transmission warnings</li>
+      </ul></div>
+    </details>
+
+    <details open>
+      <summary>Battery telemetry</summary>
+      <div class="dji-reference__body"><ul>
+        <li>Battery percentage, voltage, current, and temperature</li>
+        <li>Remaining, consumed, and reported full capacity when available</li>
+        <li>Voltage sag, lowest voltage, and highest temperature</li>
+        <li>Individual cell voltages and measured cell imbalance when decoded</li>
+        <li>Low, critical, and other battery warnings</li>
+        <li>Battery serial/identifying information and reported cycle field</li>
+      </ul><p class="dji-reference__limitations"><strong>Reliability warning:</strong> The audited log reported an implausible 512 battery cycles. Mavic 4 Pro cycle count must not be trusted until its version-specific byte semantics are validated.</p></div>
+    </details>
+
+    <details open>
+      <summary>Camera, photos, and video</summary>
+      <div class="dji-reference__body"><ul>
+        <li>Camera work mode and state changes</li>
+        <li>Single-photo capture events and remaining photo capacity</li>
+        <li>Video recording start, stop, session count, and clip duration</li>
+        <li>Remaining video-recording time</li>
+        <li>Position, altitude, heading, and gimbal orientation at media events</li>
+        <li>Photo and video timestamps derived from raw camera telemetry</li>
+      </ul><p class="dji-reference__limitations"><strong>Important:</strong> DJI summary fields such as <code>Details.captureNum</code> and <code>Details.videoTime</code> can report zero despite camera activity. Raw camera transitions are authoritative.</p></div>
+    </details>
+
+    <details>
+      <summary>Gimbal telemetry</summary>
+      <div class="dji-reference__body"><ul>
+        <li>Gimbal pitch, roll, and yaw</li>
+        <li>Gimbal orientation and movement over time</li>
+        <li>Orientation at photo capture and during video recording</li>
+        <li>Gimbal mode, state, and warnings where decoded</li>
+      </ul></div>
+    </details>
+
+    <details>
+      <summary>Warnings and operational events</summary>
+      <div class="dji-reference__body"><ul>
+        <li>Text warnings when present</li>
+        <li>GPS, compass, battery, signal, and transmission warnings</li>
+        <li>RTH, landing, motor, camera, and gimbal warnings</li>
+        <li>Obstacle or vision-system warnings</li>
+        <li>Wind warnings only when DJI records them as text</li>
+        <li>Timestamped warning appearance and clearance</li>
+      </ul></div>
+    </details>
+
+    <details>
+      <summary>Vision and obstacle systems</summary>
+      <div class="dji-reference__body"><ul>
+        <li>Obstacle-avoidance configuration</li>
+        <li>Generic vision-system and sensor flags</li>
+        <li>Vision-system warnings</li>
+        <li>Obstacle-avoidance state where decoded</li>
+      </ul><p class="dji-reference__limitations"><strong>Limitation:</strong> Parser 0.5.7 does not expose reliable directional obstacle distances for this Mavic 4 Pro-context log.</p></div>
+    </details>
+
+    <details>
+      <summary>Embedded media</summary>
+      <div class="dji-reference__body"><ul>
+        <li>Embedded JPEG images when present</li>
+        <li>Embedded thumbnails when present</li>
+        <li>Image and thumbnail record counts</li>
+        <li>Preview-image extraction supported by the parser</li>
+      </ul><p class="dji-reference__limitations">The audited sample contained no embedded JPEG records.</p></div>
+    </details>
+
+    <details>
+      <summary>Useful calculated summaries</summary>
+      <div class="dji-reference__body"><ul>
+        <li>Duration, airborne time, total distance, maximum distance, and maximum altitude</li>
+        <li>Maximum horizontal, ascent, and descent speeds</li>
+        <li>Lowest voltage, maximum temperature, consumed capacity, and cell imbalance</li>
+        <li>Time spent in each flight mode</li>
+        <li>Counts and durations of signal-loss, GPS-degradation, and RTH events</li>
+        <li>Photo count, video-session count, clip durations, and media locations</li>
+        <li>Timestamped operational-event timeline</li>
+      </ul></div>
+    </details>
+
+    <details>
+      <summary>Unavailable or unreliable values</summary>
+      <div class="dji-reference__body"><ul>
+        <li>No reliable direct wind-speed or wind-direction estimate</li>
+        <li>Groundspeed changes must not be represented as wind measurements</li>
+        <li>No validated directional obstacle-distance measurements in parser 0.5.7</li>
+        <li>No trustworthy Mavic 4 Pro battery-cycle count yet</li>
+        <li>DJI summary photo and video counters are not authoritative</li>
+      </ul></div>
+    </details>
+
+    <details>
+      <summary>Unknown raw records</summary>
+      <div class="dji-reference__body"><ul>
+        <li>The audited sample contained 20,476 unknown raw records</li>
+        <li>They may contain newer-aircraft telemetry unrecognized by parser 0.5.7</li>
+        <li>They should remain preserved in the original TXT file</li>
+        <li>They must not be interpreted until their byte structure is validated</li>
+      </ul></div>
+    </details>
+  </section>
+
+  <section class="dji-reference__sample" aria-labelledby="audited-sample-heading">
+    <h2 id="audited-sample-heading">Audited sample record counts</h2>
+    <dl class="dji-reference__sample-grid">
+      <div><dt>OSD records</dt><dd>31,906</dd></div>
+      <div><dt>Gimbal records</dt><dd>42,535</dd></div>
+      <div><dt>Controller-display records</dt><dd>11,493</dd></div>
+      <div><dt>OFDM link records</dt><dd>8,508</dd></div>
+      <div><dt>Smart-battery-group records</dt><dd>6,348</dd></div>
+      <div><dt>Home records</dt><dd>4,242</dd></div>
+      <div><dt>Camera records</dt><dd>2,117</dd></div>
+      <div><dt>Video sessions</dt><dd>3</dd></div>
+      <div><dt>Photo events</dt><dd>0</dd></div>
+      <div><dt>Embedded JPEG records</dt><dd>0</dd></div>
+      <div><dt>Unknown raw records</dt><dd>20,476</dd></div>
+    </dl>
+  </section>
+</main>
+{% endblock %}

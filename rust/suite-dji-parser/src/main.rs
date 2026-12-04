@@ -5,6 +5,7 @@ use dji_log_parser::record::osd::DroneType;
 use dji_log_parser::record::Record;
 use dji_log_parser::{DJILog, Error as DjiParserError};
 use serde::Serialize;
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::ffi::OsString;
@@ -86,6 +87,28 @@ struct Failure {
     encrypted: Option<bool>,
 }
 
+#[derive(Clone, Debug, Default, Serialize)]
+struct InventoryField {
+    present: u64,
+    non_default: u64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct InventoryOutput {
+    success: bool,
+    parser_version: &'static str,
+    log_version: u8,
+    encrypted: bool,
+    product_type: String,
+    record_counts: BTreeMap<String, u64>,
+    raw_fields: BTreeMap<String, InventoryField>,
+    frame_count: usize,
+    frame_fields: BTreeMap<String, InventoryField>,
+    detail_fields: BTreeMap<String, InventoryField>,
+    embedded_jpeg_count: u64,
+    embedded_jpeg_bytes: u64,
+}
+
 impl Failure {
     fn user_safe(message: &'static str) -> Self {
         Self {
@@ -116,7 +139,152 @@ fn main() -> ExitCode {
     if args.first().and_then(|value| value.to_str()) == Some("--batch") {
         return batch_main(&args);
     }
+    if args.first().and_then(|value| value.to_str()) == Some("--inventory") {
+        return inventory_main(&args);
+    }
     single_file_main(&args)
+}
+
+fn inventory_main(args: &[OsString]) -> ExitCode {
+    if args.len() != 2 {
+        return fail(&Failure::user_safe(
+            "Usage: suite-dji-parser --inventory <DJIFlightRecord.txt>",
+        ));
+    }
+    let path = PathBuf::from(&args[1]);
+    let result = with_sanitized_panic_output(|| process_inventory_file(path));
+    match result.and_then(|output| {
+        serde_json::to_string(&output)
+            .map_err(|_| Failure::user_safe("Could not serialize the inventory result."))
+    }) {
+        Ok(json) => {
+            println!("{json}");
+            ExitCode::SUCCESS
+        }
+        Err(failure) => fail(&failure),
+    }
+}
+
+fn parser_records(parser: &DJILog) -> Result<Vec<Record>, Failure> {
+    let encrypted = parser.version >= ENCRYPTED_VERSION_MINIMUM;
+    let keychains = if encrypted {
+        let api_key = env::var("DJI_API_KEY")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| {
+                Failure::coded(
+                    "DJI_API_KEY is required to decrypt this flight record.",
+                    "DJI_API_KEY_MISSING",
+                )
+            })?;
+        let request = parser.keychains_request().map_err(|_| Failure {
+            message: "Could not generate the DJI keychain request.",
+            diagnostic_code: Some("DJI_UNSUPPORTED_DEPARTMENT_VERSION_REQUEST"),
+            http_status: None,
+            api_status: None,
+            log_version: None,
+            encrypted: None,
+        })?;
+        Some(request.fetch(&api_key, None).map_err(keychain_fetch_failure)?)
+    } else {
+        None
+    };
+    parser
+        .records(keychains)
+        .map_err(|_| Failure::user_safe("Could not decrypt or parse the DJI flight record."))
+}
+
+fn inventory_value(
+    prefix: &str,
+    value: &Value,
+    fields: &mut BTreeMap<String, InventoryField>,
+) {
+    match value {
+        Value::Object(values) => {
+            for (name, child) in values {
+                let path = if prefix.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{prefix}.{name}")
+                };
+                inventory_value(&path, child, fields);
+            }
+        }
+        Value::Null => {}
+        _ => {
+            let stats = fields.entry(prefix.to_owned()).or_default();
+            stats.present += 1;
+            let non_default = match value {
+                Value::Bool(value) => *value,
+                Value::Number(value) => value.as_f64().is_some_and(|value| value != 0.0),
+                Value::String(value) => !value.is_empty(),
+                Value::Array(value) => !value.is_empty(),
+                _ => false,
+            };
+            stats.non_default += u64::from(non_default);
+        }
+    }
+}
+
+fn process_inventory_file(path: PathBuf) -> Result<InventoryOutput, Failure> {
+    let bytes = fs::read(path)
+        .map_err(|_| Failure::user_safe("Could not read the DJI flight-record file."))?;
+    let parser = DJILog::from_bytes(bytes)
+        .map_err(|_| Failure::user_safe("The file is not a supported DJI flight record."))?;
+    let records = parser_records(&parser).map_err(|failure| failure.with_log_context(parser.version))?;
+    let mut record_counts = BTreeMap::new();
+    let mut raw_fields = BTreeMap::new();
+    let mut embedded_jpeg_count = 0_u64;
+    let mut embedded_jpeg_bytes = 0_u64;
+
+    for record in &records {
+        if let Record::JPEG(bytes) = record {
+            embedded_jpeg_count += 1;
+            embedded_jpeg_bytes += bytes.len() as u64;
+            *record_counts.entry("JPEG".to_owned()).or_default() += 1;
+            continue;
+        }
+        let value = serde_json::to_value(record)
+            .map_err(|_| Failure::user_safe("Could not inspect a decoded DJI record."))?;
+        let variant = value
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("Unknown")
+            .to_owned();
+        *record_counts.entry(variant.clone()).or_default() += 1;
+        if !matches!(variant.as_str(), "KeyStorage" | "KeyStorageRecover" | "Unknown" | "Invalid") {
+            if let Some(content) = value.get("content") {
+                inventory_value(&format!("{variant}"), content, &mut raw_fields);
+            }
+        }
+    }
+
+    let frames = records_to_frames(records, parser.details.clone());
+    let mut frame_fields = BTreeMap::new();
+    for frame in &frames {
+        let value = serde_json::to_value(frame)
+            .map_err(|_| Failure::user_safe("Could not inspect a normalized DJI frame."))?;
+        inventory_value("Frame", &value, &mut frame_fields);
+    }
+    let mut detail_fields = BTreeMap::new();
+    let details = serde_json::to_value(&parser.details)
+        .map_err(|_| Failure::user_safe("Could not inspect DJI detail metadata."))?;
+    inventory_value("Details", &details, &mut detail_fields);
+
+    Ok(InventoryOutput {
+        success: true,
+        parser_version: DJI_LOG_PARSER_VERSION,
+        log_version: parser.version,
+        encrypted: parser.version >= ENCRYPTED_VERSION_MINIMUM,
+        product_type: format!("{:?}", parser.details.product_type),
+        record_counts,
+        raw_fields,
+        frame_count: frames.len(),
+        frame_fields,
+        detail_fields,
+        embedded_jpeg_count,
+        embedded_jpeg_bytes,
+    })
 }
 
 fn single_file_main(args: &[OsString]) -> ExitCode {

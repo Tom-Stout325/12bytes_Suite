@@ -416,3 +416,6 @@ BUSINESS_EMAIL_LOCALPART = env("BUSINESS_EMAIL_LOCALPART", default="noreply")
 # Business backup retention
 # ------------------------------------------------------------------------------
 MONEYPRO_BACKUP_RETENTION_DAYS = env.int("MONEYPRO_BACKUP_RETENTION_DAYS", default=7)
+
+
+AIRBORNE_IMAGES_BUSINESS_ID = 2

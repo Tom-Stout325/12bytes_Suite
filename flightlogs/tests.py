@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from io import StringIO
@@ -34,6 +35,39 @@ from .services.locations import (
     parse_takeoff_address,
 )
 from .views import _flightlog_payload_from_csv_row, _normalised_row
+
+
+class DJITXTInventoryCommandTests(SimpleTestCase):
+    @mock.patch("flightlogs.management.commands.audit_dji_txt.subprocess.run")
+    def test_inventory_command_is_file_only_and_outputs_redacted_aggregates(self, run_mock):
+        run_mock.return_value = subprocess.CompletedProcess(
+            args=[],
+            returncode=0,
+            stdout=json.dumps(
+                {
+                    "success": True,
+                    "record_counts": {"OSD": 10},
+                    "raw_fields": {"OSD.latitude": {"present": 10, "non_default": 9}},
+                }
+            ).encode(),
+            stderr=b"",
+        )
+        output = StringIO()
+        with tempfile.NamedTemporaryFile(suffix=".txt") as source:
+            call_command(
+                "audit_dji_txt",
+                source.name,
+                parser_path=sys.executable,
+                stdout=output,
+            )
+
+        report = output.getvalue()
+        self.assertIn('"OSD": 10', report)
+        self.assertIn('"OSD.latitude"', report)
+        self.assertNotIn(source.name, report)
+        command = run_mock.call_args.args[0]
+        self.assertEqual(command[1], "--inventory")
+        self.assertFalse(run_mock.call_args.kwargs["shell"])
 
 
 class AircraftModelResolverTests(TestCase):

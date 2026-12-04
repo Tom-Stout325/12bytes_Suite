@@ -159,3 +159,5 @@ REST_FRAMEWORK["DEFAULT_RENDERER_CLASSES"] = (  # noqa: F405
 ROOT_URLCONF = "project.urls"
 WSGI_APPLICATION = "project.wsgi.application"
 
+
+AIRBORNE_IMAGES_BUSINESS_ID = 2
