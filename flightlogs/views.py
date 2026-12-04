@@ -771,10 +771,15 @@ def flight_map_view(request):
 
 
 
+
+
+
 @xframe_options_exempt
 def flight_map_embed(request):
+    business_id = getattr(settings, "AIRBORNE_IMAGES_BUSINESS_ID")
+
     business_logs = FlightLog.objects.filter(
-        business_id=settings.AIRBORNE_IMAGES_BUSINESS_ID
+        business_id=business_id
     )
 
     locations = list(
