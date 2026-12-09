@@ -52,7 +52,7 @@
   </form>
 
   <p class="small text-muted mb-2">Summary for the filtered equipment below.</p>
-  <div class="kpi-grid equipment-summary mb-3">
+  <div class="equipment-summary-grid mb-3">
     {% with year_label=year|stringformat:"d"|add:" operating expenses" %}
       {% include "assets/assets/_moneypro_summary_card.html" with label="Active equipment" value=portfolio.active_count accent="kpi-accent-secondary" icon="fa-box-open" only %}
       {% include "assets/assets/_moneypro_summary_card.html" with label="Recorded acquisition cost" value=portfolio.recorded_acquisition accent="kpi-accent-success" icon="fa-cart-shopping" currency=True only %}

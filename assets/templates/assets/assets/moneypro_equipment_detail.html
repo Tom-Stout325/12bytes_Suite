@@ -54,7 +54,7 @@
   {% endif %}
 
   {% if tab == "overview" %}
-    <div class="kpi-grid equipment-summary mb-3">
+    <div class="equipment-summary-grid mb-3">
       {% with year_label=year|stringformat:"d"|add:" operating expenses" %}
         {% include "assets/assets/_moneypro_summary_card.html" with label="Original purchase price" value=asset.purchase_price accent="kpi-accent-success" icon="fa-cart-shopping" currency=True only %}
         {% include "assets/assets/_moneypro_summary_card.html" with label=year_label value=asset.year_operating accent="kpi-accent-danger" icon="fa-receipt" currency=True only %}

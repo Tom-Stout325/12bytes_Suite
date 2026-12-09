@@ -281,6 +281,34 @@ class EquipmentTests(TestCase):
         self.assertFalse(asset.is_flightplan_equipment)
         self.assertFalse(Transaction.objects.exists())
 
+    def test_equipment_summary_cards_show_consistent_repair_totals(self):
+        asset = self.equipment("Field equipment")
+        asset.purchase_price = Decimal("8000.00")
+        asset.save()
+        category = Category.objects.create(business=self.business, name="Equipment", category_type="expense")
+        repairs = SubCategory.objects.create(business=self.business, category=category, name="Repairs")
+        for amount in ("749.00", "1350.00"):
+            Transaction.objects.create(
+                business=self.business, asset=asset, subcategory=repairs, description="Field equipment repair",
+                date=date(2026, 6, 1), amount=Decimal(amount), asset_transaction_purpose=Purpose.REPAIR,
+            )
+
+        listing = self.client.get(reverse("moneypro_equipment:asset_list"), {"year": 2026})
+        detail = self.client.get(reverse("moneypro_equipment:asset_detail", args=[asset.pk]), {"year": 2026})
+        self.assertEqual(listing.context["portfolio"]["year_operating"], Decimal("2099.00"))
+        self.assertEqual(listing.context["portfolio"]["ownership_cost"], Decimal("10099.00"))
+        summary = detail.context["asset"]
+        self.assertEqual(summary.year_operating, Decimal("2099.00"))
+        self.assertEqual(summary.lifetime_operating, Decimal("2099.00"))
+        self.assertEqual(summary.ownership_cost, Decimal("10099.00"))
+        for response in (listing, detail):
+            self.assertContains(response, 'class="equipment-summary-grid mb-3"', count=1)
+            self.assertNotContains(response, 'class="kpi-grid')
+            self.assertContains(response, 'class="equipment-kpi-text"', count=4)
+            self.assertContains(response, 'class="kpi-card equipment-kpi ', count=4)
+            self.assertContains(response, '<p class="kpi-value">$10,099.00</p>', html=True)
+        self.assertContains(detail, '<p class="kpi-value">$2,099.00</p>', html=True, count=2)
+
     def test_moneypro_detail_summarizes_signed_postings_without_double_counting(self):
         asset = self.equipment("Trailer")
         asset.purchase_price = Decimal("8000")

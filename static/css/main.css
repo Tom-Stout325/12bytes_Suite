@@ -844,27 +844,55 @@ hr.gradient {
 
 /* MoneyPro equipment financials */
 .equipment-financials {
+  container: equipment-financials / inline-size;
   font-variant-numeric: tabular-nums;
 }
 
-.kpi-grid.equipment-summary {
-  grid-template-columns: minmax(0, 1fr);
-}
-
-@media (min-width: 360px) {
-  .kpi-grid.equipment-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
-
-@media (min-width: 992px) {
-  .kpi-grid.equipment-summary { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-}
-
-.equipment-kpi {
+.equipment-summary-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  grid-template-rows: 1fr auto;
-  align-items: start;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: stretch;
+  gap: .75rem;
+}
+
+@container equipment-financials (min-width: 520px) {
+  .equipment-summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@container equipment-financials (min-width: 1000px) {
+  .equipment-summary-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 1rem;
+  }
+}
+
+@supports not (container-type: inline-size) {
+  @media (min-width: 600px) {
+    .equipment-summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @media (min-width: 1380px) {
+    .equipment-summary-grid {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 1rem;
+    }
+  }
+}
+
+.equipment-summary-grid .equipment-kpi {
+  display: flex;
+  flex-flow: row nowrap;
+  align-items: center;
+  justify-content: space-between;
   gap: .5rem;
+}
+
+.equipment-kpi-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.equipment-kpi .kpi-icon {
+  flex: 0 0 auto;
 }
 
 .equipment-kpi .kpi-label,
@@ -873,7 +901,12 @@ hr.gradient {
 }
 
 .equipment-kpi .kpi-value {
-  grid-column: 1 / -1;
+  font-size: clamp(1.25rem, 2.35cqi, 1.7rem);
+}
+
+@container equipment-financials (max-width: 31rem) {
+  .equipment-kpi { padding-inline: .75rem; }
+  .equipment-kpi .kpi-icon { width: 36px; height: 36px; }
 }
 
 .equipment-kpi.kpi-accent-secondary .kpi-icon {
@@ -881,7 +914,7 @@ hr.gradient {
   border-color: color-mix(in srgb, var(--color-secondary), transparent 72%);
 }
 
-.equipment-tabs {
+.equipment-tabs.nav-tabs {
   --bs-nav-link-color: var(--color-secondary);
   --bs-nav-link-hover-color: var(--mp-link-hover);
   --bs-nav-tabs-link-active-color: var(--color-secondary);
@@ -889,16 +922,16 @@ hr.gradient {
   --bs-nav-tabs-link-active-border-color: var(--mp-accent) var(--mp-accent) transparent;
 }
 
-.equipment-tabs.nav-tabs .nav-link {
-  color: var(--bs-nav-link-color);
+.equipment-financials .equipment-tabs .nav-link {
+  color: var(--color-secondary);
 }
 
-.equipment-tabs.nav-tabs .nav-link:hover,
-.equipment-tabs.nav-tabs .nav-link:focus-visible {
-  color: var(--bs-nav-link-hover-color);
+.equipment-financials .equipment-tabs .nav-link:hover,
+.equipment-financials .equipment-tabs .nav-link:focus-visible {
+  color: var(--mp-link-hover);
 }
 
-.equipment-tabs.nav-tabs .nav-link.active {
-  color: var(--bs-nav-tabs-link-active-color);
+.equipment-financials .equipment-tabs .nav-link.active {
+  color: var(--color-secondary);
   font-weight: 700;
 }
