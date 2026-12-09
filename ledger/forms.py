@@ -9,6 +9,7 @@ from django.db.models import Q
 from django.db.models.functions import Lower
 from django.utils import timezone
 
+from ledger.equipment import AssetTransactionPurpose, PURCHASE_POSTINGS
 from ledger.models import Category, Job, Contact, SubCategory, Transaction, Team, RecurringExpense
 from vehicles.models import Vehicle
 from assets.models import Asset, AssetType
@@ -20,7 +21,29 @@ def equipment_choices(business, current_asset_id):
     ).order_by("name", "pk")
 
 
-class TransactionForm(forms.ModelForm):
+class EquipmentPurposeFormMixin:
+    def clean(self):
+        cleaned = super().clean()
+        if "asset" in cleaned and "asset_transaction_purpose" in cleaned:
+            asset = cleaned["asset"]
+            purpose = cleaned["asset_transaction_purpose"]
+            if not asset:
+                cleaned["asset_transaction_purpose"] = ""
+            elif self.add_prefix("asset_transaction_purpose") not in self.data and asset.pk == self.instance.asset_id:
+                cleaned["asset_transaction_purpose"] = self.instance.asset_transaction_purpose
+            elif not purpose:
+                cleaned["asset_transaction_purpose"] = AssetTransactionPurpose.UNCLASSIFIED
+
+        subcategory = cleaned.get("subcategory")
+        if subcategory:
+            self.instance.category = subcategory.category
+            self.instance.trans_type = (subcategory.account_type or Transaction.TransactionType.EXPENSE).lower()
+            if subcategory.effective_schedule_c_line() == Category.ScheduleCLine.RETURNS_ALLOWANCES:
+                self.instance.trans_type = Transaction.TransactionType.INCOME
+        return cleaned
+
+
+class TransactionForm(EquipmentPurposeFormMixin, forms.ModelForm):
     """Business-scoped transaction form.
 
     - Filters all dropdowns by the active Business.
@@ -52,6 +75,7 @@ class TransactionForm(forms.ModelForm):
             "invoice_number",
             "receipt",
             "asset",
+            "asset_transaction_purpose",
             "contact",
             "team",
             "job",
@@ -114,6 +138,7 @@ class TransactionForm(forms.ModelForm):
         self.fields["asset"].label = "Associate with existing equipment"
         self.fields["asset"].queryset = equipment_choices(self.business, self.instance.asset_id)
         self.fields["asset"].empty_label = "No equipment association"
+        self.fields["asset_transaction_purpose"].widget.attrs["class"] = "form-select"
         self.fields["asset"].widget.attrs.setdefault("class", "form-select")
         self.fields["equipment_asset_type"].queryset = AssetType.objects.filter(
             business=self.business, is_active=True
@@ -172,6 +197,13 @@ class TransactionForm(forms.ModelForm):
         cleaned = super().clean()
 
         if cleaned.get("create_equipment_asset"):
+            subcategory = cleaned.get("subcategory")
+            if subcategory and (
+                subcategory.account_type not in PURCHASE_POSTINGS
+                or subcategory.effective_schedule_c_line() == Category.ScheduleCLine.RETURNS_ALLOWANCES
+                or cleaned.get("is_refund")
+            ):
+                self.add_error("create_equipment_asset", "Use a purchase posting without a refund to create equipment.")
             if self.existing_asset_id or cleaned.get("asset"):
                 self.add_error(
                     "create_equipment_asset",
@@ -236,7 +268,7 @@ class TransactionForm(forms.ModelForm):
 
 
 
-class RecurringExpenseForm(forms.ModelForm):
+class RecurringExpenseForm(EquipmentPurposeFormMixin, forms.ModelForm):
     """Business-scoped recurring expense form using the same transaction fields."""
 
     class Meta:
@@ -253,6 +285,7 @@ class RecurringExpenseForm(forms.ModelForm):
             "invoice_number",
             "receipt",
             "asset",
+            "asset_transaction_purpose",
             "contact",
             "team",
             "job",
@@ -281,6 +314,7 @@ class RecurringExpenseForm(forms.ModelForm):
         self.fields["job"].queryset = Job.objects.filter(business=self.business).order_by("-is_active", "-job_year", "job_number", "label")
         self.fields["asset"].queryset = equipment_choices(self.business, self.instance.asset_id)
         self.fields["asset"].empty_label = "No equipment association"
+        self.fields["asset_transaction_purpose"].widget.attrs["class"] = "form-select"
         self.fields["asset"].label = "Associate with existing equipment"
         self.fields["vehicle"].queryset = Vehicle.objects.filter(
             business=self.business,

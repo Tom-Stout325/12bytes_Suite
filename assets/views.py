@@ -1,20 +1,30 @@
 from __future__ import annotations
 
+from decimal import Decimal
+
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.core.paginator import Paginator
 from django.db import transaction
-from django.db.models import Count, Q, Sum
+from django.db.models import Q, Sum
 from django.db.models.deletion import ProtectedError
+from django.http import FileResponse, Http404
 from django.shortcuts import get_object_or_404, redirect
 from django.urls import reverse
 from django.utils import timezone
 from django.views.generic import CreateView, DeleteView, DetailView, ListView, UpdateView
 
+from assets.financials import (
+    category_breakdown,
+    equipment_portfolio,
+    linked_transactions,
+    operating_expense_breakdown,
+    with_equipment_finances,
+)
 from assets.forms import AssetForm, AssetTypeForm
 from assets.models import Asset, AssetType
-from ledger.models import RecurringExpense, Transaction
-from reports.profit_loss import SIGNED_AMOUNT
+from ledger.equipment import AssetTransactionPurpose
+from ledger.models import RecurringExpense
 
 
 class EquipmentContextMixin:
@@ -48,25 +58,15 @@ def expense_year(request):
     return year if 1 <= year <= 9998 else current_year
 
 
-def linked_transactions(business):
-    return Transaction.objects.filter(business=business, asset__business=business)
-
-
-def linked_totals(queryset):
-    amount = SIGNED_AMOUNT
-    expense = Q(trans_type=Transaction.TransactionType.EXPENSE)
-    acquisition = Q(trans_type=Transaction.TransactionType.ASSET)
-    return queryset.aggregate(
-        expense=Sum(amount, filter=expense, default=0),
-        acquisition=Sum(amount, filter=acquisition, default=0),
-        other=Sum(amount, filter=~(expense | acquisition), default=0),
-    )
-
-
 class AssetListView(LoginRequiredMixin, EquipmentContextMixin, ListView):
     model = Asset
     template_name = "assets/assets/asset_list.html"
     context_object_name = "assets"
+
+    def get_template_names(self):
+        if self.moneypro:
+            return ["assets/assets/moneypro_equipment_list.html"]
+        return super().get_template_names()
 
     def get_queryset(self):
         qs = self.equipment_queryset().select_related("asset_type")
@@ -93,6 +93,8 @@ class AssetListView(LoginRequiredMixin, EquipmentContextMixin, ListView):
                 qs = qs.filter(asset_type_id=int(asset_type))
             except ValueError:
                 return qs.none()
+        if self.moneypro:
+            qs = with_equipment_finances(qs, business=self.request.business, year=expense_year(self.request))
         return qs.order_by("-purchase_date", "name", "pk")
 
     def get_context_data(self, **kwargs):
@@ -108,10 +110,7 @@ class AssetListView(LoginRequiredMixin, EquipmentContextMixin, ListView):
                 search=self.request.GET.get("q", "").strip(),
                 visibility=self.request.GET.get("visibility", ""),
                 status=self.request.GET.get("status", "active"),
-                active_equipment=Asset.objects.filter(business=business, is_active=True).aggregate(
-                    count=Count("pk"), cost=Sum("purchase_price", default=0)
-                ),
-                year_totals=linked_totals(linked_transactions(business).filter(date__year=year)),
+                portfolio=equipment_portfolio(self.object_list),
             )
         return ctx
 
@@ -121,32 +120,66 @@ class AssetDetailView(LoginRequiredMixin, EquipmentContextMixin, DetailView):
     template_name = "assets/assets/asset_detail.html"
     context_object_name = "asset"
 
+    def post(self, request, *args, **kwargs):
+        if not self.moneypro or request.POST.get("action") != "archive":
+            return self.http_method_not_allowed(request, *args, **kwargs)
+        asset = get_object_or_404(self.equipment_queryset(), pk=kwargs["pk"])
+        asset.is_active = False
+        asset.save(update_fields=["is_active", "updated_at"])
+        messages.success(request, "Equipment marked inactive.")
+        return redirect(self.equipment_url("asset_detail", pk=asset.pk))
+
+    def get_template_names(self):
+        if self.moneypro:
+            return ["assets/assets/moneypro_equipment_detail.html"]
+        return super().get_template_names()
+
     def get_queryset(self):
-        return self.equipment_queryset().select_related(
+        equipment = self.equipment_queryset().select_related(
             "asset_type", "aircraft_model", "drone_model", "drone_model__battery_family"
         )
+        if self.moneypro:
+            return with_equipment_finances(
+                equipment, business=self.request.business, year=expense_year(self.request),
+            )
+        return equipment
 
     def get_context_data(self, **kwargs):
         ctx = super().get_context_data(**kwargs)
         if self.moneypro:
             year = expense_year(self.request)
             business = self.request.business
+            tab = self.request.GET.get("tab", "overview")
+            if tab not in {"overview", "expenses", "documents", "depreciation"}:
+                tab = "overview"
+            ctx.update(tab=tab, year=year)
             transactions = linked_transactions(business).filter(asset=self.object)
             selected = transactions.filter(date__year=year)
-            ctx.update(
-                year=year,
-                year_totals=linked_totals(selected),
-                lifetime_totals=linked_totals(transactions),
-                category_totals=selected.values("category__name", "subcategory__name", "trans_type")
-                .annotate(total=Sum(SIGNED_AMOUNT))
-                .order_by("category__name", "subcategory__name", "trans_type"),
-                transaction_page=Paginator(
-                    selected.select_related("category", "subcategory"), 25
-                ).get_page(self.request.GET.get("page")),
-                recurring_expenses=RecurringExpense.objects.filter(
-                    business=business, asset=self.object,
-                ).select_related("subcategory"),
-            )
+            if tab == "overview":
+                ctx["operating_breakdown"] = operating_expense_breakdown(transactions, year=year)
+                ctx["acquisition_difference"] = (
+                    self.object.linked_acquisitions - self.object.purchase_price
+                ).quantize(Decimal("0.01"))
+            elif tab == "expenses":
+                purpose = self.request.GET.get("purpose", "")
+                if purpose in AssetTransactionPurpose.values:
+                    selected = selected.filter(asset_transaction_purpose=purpose)
+                ctx.update(
+                    purpose=purpose,
+                    purpose_choices=AssetTransactionPurpose.choices,
+                    category_totals=category_breakdown(selected),
+                    transaction_page=Paginator(
+                        selected.select_related("category", "subcategory"), 25
+                    ).get_page(self.request.GET.get("page")),
+                    recurring_expenses=RecurringExpense.objects.filter(
+                        business=business, asset=self.object,
+                    ).select_related("subcategory"),
+                )
+            elif tab == "documents":
+                ctx["receipt_page"] = Paginator(
+                    transactions.exclude(Q(receipt="") | Q(receipt__isnull=True)), 25,
+                ).get_page(self.request.GET.get("page"))
+            return ctx
         if not self.object.drone_model_id and not self.object.aircraft_model_id:
             return ctx
         from flightlogs.models import FlightLog
@@ -203,6 +236,22 @@ class AssetDetailView(LoginRequiredMixin, EquipmentContextMixin, DetailView):
             batteries.values(), key=lambda item: (item["last_used"], item["identifier"]), reverse=True
         )
         return ctx
+
+
+class EquipmentReceiptView(LoginRequiredMixin, EquipmentContextMixin, DetailView):
+    def get(self, request, pk, transaction_pk=None):
+        asset = get_object_or_404(self.equipment_queryset(), pk=pk)
+        receipt = asset.receipt
+        if transaction_pk is not None:
+            receipt = get_object_or_404(
+                linked_transactions(request.business), pk=transaction_pk, asset=asset,
+            ).receipt
+        if not receipt:
+            raise Http404("Receipt unavailable.")
+        try:
+            return FileResponse(receipt.open("rb"), as_attachment=True)
+        except FileNotFoundError as error:
+            raise Http404("Receipt unavailable.") from error
 
 
 class AssetCreateView(LoginRequiredMixin, EquipmentContextMixin, CreateView):

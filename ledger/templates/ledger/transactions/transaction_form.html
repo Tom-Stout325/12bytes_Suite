@@ -142,6 +142,7 @@
                       <div>
                         <span id="assetReq" class="badge bg-danger d-none">Required</span>
                         {{ form.asset|as_crispy_field }}
+                        {% include "ledger/partials/_equipment_purpose.html" %}
                       </div>
                       <p class="small text-muted">To create new equipment for a purchase, leave the existing equipment choice blank.</p>
                       <div class="form-check">

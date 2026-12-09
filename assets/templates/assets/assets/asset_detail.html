@@ -5,10 +5,9 @@
 
 {% block content %}
 <div class="container-fluid px-2 px-md-3 py-3">
-  {% include "assets/_moneypro_breadcrumb.html" %}
   <div class="d-flex flex-column flex-md-row justify-content-between align-items-md-center gap-2 mb-3">
     <div>
-      <h1 class="h4 mb-0 text-secondary-brand">{{ asset.name }}{% if moneypro_equipment and asset.is_flightplan_equipment %} <span class="badge text-bg-light border align-middle">FlightPlan</span>{% endif %}</h1>
+      <h1 class="h4 mb-0 text-secondary-brand">{{ asset.name }}</h1>
       <div class="text-muted small">{{ asset.asset_type.name }} • Purchased {{ asset.purchase_date|date:"m/d/Y" }}</div>
     </div>
     <div class="d-grid d-md-flex gap-2">
@@ -30,7 +29,7 @@
               <div class="fw-semibold">{% if asset.is_active %}<span class="badge text-bg-success">Active</span>{% else %}<span class="badge text-bg-secondary">Inactive</span>{% endif %}</div>
             </div>
             <div class="col-12 col-md-6"><div class="small text-muted">Purchase price</div><div class="fw-semibold">${{ asset.purchase_price|floatformat:2|intcomma }}</div></div>
-            <div class="col-12 col-md-6"><div class="small text-muted">Placed in service</div><div class="fw-semibold">{% if moneypro_equipment %}{{ asset.placed_in_service_date|date:"m/d/Y"|default:"—" }}{% else %}{{ asset.placed_in_service_date|default:asset.purchase_date|date:"m/d/Y" }}{% endif %}</div></div>
+            <div class="col-12 col-md-6"><div class="small text-muted">Placed in service</div><div class="fw-semibold">{{ asset.placed_in_service_date|default:asset.purchase_date|date:"m/d/Y" }}</div></div>
             <div class="col-12 col-md-6"><div class="small text-muted">Depreciation method</div><div class="fw-semibold">{{ asset.get_depreciation_method_display }}</div></div>
             <div class="col-12 col-md-6"><div class="small text-muted">Useful life</div><div class="fw-semibold">{{ asset.useful_life_years }} years</div></div>
             <div class="col-12 col-md-6"><div class="small text-muted">Section 179</div><div class="fw-semibold">{% if asset.section_179_amount %}${{ asset.section_179_amount|floatformat:2|intcomma }}{% else %}<span class="text-muted">—</span>{% endif %}</div></div>
@@ -47,9 +46,9 @@
           <div class="row g-3">
             <div class="col-12 col-md-6"><div class="small text-muted">Manufacturer / Model</div><div class="fw-semibold">{{ asset.manufacturer|default:"—" }}{% if asset.model %} {{ asset.model }}{% endif %}</div></div>
             <div class="col-12 col-md-6"><div class="small text-muted">Serial Number</div><div class="fw-semibold text-break">{{ asset.serial_number|default:"—" }}</div></div>
-            {% if not moneypro_equipment or asset.faa_registration or asset.drone_model_id or asset.aircraft_model_id %}
+
               <div class="col-12 col-md-6"><div class="small text-muted">FAA Registration</div><div class="fw-semibold text-break">{{ asset.faa_registration|default:"—" }}</div></div>
-            {% endif %}
+
             {% if asset.drone_model %}
               <div class="col-12 col-md-6"><div class="small text-muted">Aircraft Variant</div><div class="fw-semibold">{{ asset.drone_model }}</div></div>
               <div class="col-12 col-md-6"><div class="small text-muted">Battery Family</div><div class="fw-semibold">{{ asset.drone_model.battery_family|default:"—" }}</div></div>
@@ -104,8 +103,6 @@
       </div>
     </div>
   </div>
-  {% if moneypro_equipment %}
-    {% include "assets/assets/_moneypro_activity.html" %}
-  {% endif %}
+
 </div>
 {% endblock %}

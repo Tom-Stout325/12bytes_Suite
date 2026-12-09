@@ -1,99 +1,41 @@
-{% load humanize %}
-
-<section class="mt-4" aria-labelledby="equipment-activity">
-  <div class="d-flex flex-column flex-md-row justify-content-between align-items-md-end gap-2 mb-3">
-    <h2 id="equipment-activity" class="h5 mb-0">Equipment expenses and transactions</h2>
-    <div class="d-flex flex-wrap align-items-end gap-2">
-      <form method="get" class="d-flex align-items-end gap-2">
+{% load formatting %}
+{% include "assets/assets/_moneypro_breakdown.html" with breakdown_title="Selected transaction breakdown" %}
+<section class="card mb-3">
+  <h2 class="card-header h6 mb-0">Transactions for {{ year|stringformat:"d" }}</h2>
+  <ul class="list-group list-group-flush">
+    {% for tx in transaction_page %}
+      <li class="list-group-item d-flex flex-wrap align-items-center justify-content-between gap-2">
         <div>
-          <label for="activity-year" class="form-label small mb-1">Year</label>
-          <input id="activity-year" name="year" type="number" min="1" max="9998" value="{{ year|stringformat:'d' }}" class="form-control" required>
+          <a class="fw-semibold" href="{% url 'ledger:transaction_detail' tx.pk %}">{{ tx.description }}</a>
+          <div class="small text-muted">{{ tx.date|date:"M j, Y" }} · {{ tx.category.name }} / {{ tx.subcategory.name }}</div>
+          <div class="small">{{ tx.get_asset_transaction_purpose_display }}</div>
         </div>
-        <button class="btn btn-outline-secondary" type="submit">Apply</button>
-      </form>
-      {% if asset.is_active %}
-        <a class="btn btn-brand" href="{% url 'ledger:transaction_create' %}?asset={{ asset.pk }}">Add Expense</a>
-      {% endif %}
-    </div>
-  </div>
+        <div class="d-flex align-items-center gap-3">
+          <span class="text-nowrap">{{ tx.effective_amount|money }}</span>
+          <a class="btn btn-outline-secondary btn-sm" href="{% url 'ledger:transaction_update' tx.pk %}" aria-label="Edit or classify {{ tx.description }}">{% if tx.asset_transaction_purpose == "unclassified" %}Classify{% else %}Edit{% endif %}</a>
+        </div>
+      </li>
+    {% empty %}
+      <li class="list-group-item text-muted">No linked transactions match these filters.</li>
+    {% endfor %}
+  </ul>
+  {% include "assets/assets/_moneypro_pagination.html" with results=transaction_page %}
+</section>
 
-  <div class="card shadow-sm mb-3">
-    <div class="card-body">
-      <div class="text-muted small">Recorded acquisition cost</div>
-      <div class="fw-semibold mb-3">${{ asset.purchase_price|floatformat:2|intcomma }}</div>
-      <div class="table-responsive">
-        <table class="table table-sm align-middle mb-2">
-          <thead>
-            <tr><th scope="col">Linked posting</th><th scope="col" class="text-end">{{ year|stringformat:'d' }}</th><th scope="col" class="text-end">Lifetime</th></tr>
-          </thead>
-          <tbody>
-            <tr><th scope="row">Expense, purpose unclassified</th><td class="text-end">${{ year_totals.expense|floatformat:2|intcomma }}</td><td class="text-end">${{ lifetime_totals.expense|floatformat:2|intcomma }}</td></tr>
-            <tr><th scope="row">Asset</th><td class="text-end">${{ year_totals.acquisition|floatformat:2|intcomma }}</td><td class="text-end">${{ lifetime_totals.acquisition|floatformat:2|intcomma }}</td></tr>
-            <tr><th scope="row">Other</th><td class="text-end">${{ year_totals.other|floatformat:2|intcomma }}</td><td class="text-end">${{ lifetime_totals.other|floatformat:2|intcomma }}</td></tr>
-          </tbody>
-        </table>
-      </div>
-      <p class="text-muted small mb-0">Expense postings can include purchases and operating costs. Acquisition cost and linked postings are shown separately because they can overlap.</p>
-    </div>
-  </div>
-
-  {% if category_totals %}
-    <details class="card shadow-sm mb-3">
-      <summary class="card-header fw-semibold">Category breakdown for {{ year|stringformat:'d' }}</summary>
-      <ul class="list-group list-group-flush">
-        {% for row in category_totals %}
-          <li class="list-group-item d-flex justify-content-between gap-3">
-            <span>{{ row.category__name }} / {{ row.subcategory__name }} <span class="text-muted small">({{ row.trans_type|title }})</span></span>
-            <span class="text-nowrap">${{ row.total|floatformat:2|intcomma }}</span>
-          </li>
-        {% endfor %}
-      </ul>
-    </details>
-  {% endif %}
-
-  <div class="card shadow-sm mb-3">
-    <h3 class="card-header h6 mb-0">Transactions for {{ year|stringformat:'d' }}</h3>
-    <ul class="list-group list-group-flush">
-      {% for tx in transaction_page %}
-        <li class="list-group-item d-flex flex-wrap align-items-center justify-content-between gap-2">
-          <div>
-            <a class="fw-semibold" href="{% url 'ledger:transaction_detail' tx.pk %}">{{ tx.description }}</a>
-            <div class="small text-muted">{{ tx.date|date:"M j, Y" }} · {{ tx.category.name }} / {{ tx.subcategory.name }}</div>
-            <div class="small text-muted">{% if tx.trans_type == "expense" %}Expense, purpose unclassified{% else %}{{ tx.get_trans_type_display }}{% endif %}</div>
-          </div>
-          <div class="d-flex align-items-center gap-3">
-            <span class="text-nowrap">${{ tx.effective_amount|floatformat:2|intcomma }}</span>
-            <a class="btn btn-outline-secondary btn-sm" href="{% url 'ledger:transaction_update' tx.pk %}" aria-label="Edit {{ tx.description }}">Edit</a>
-          </div>
-        </li>
-      {% empty %}
-        <li class="list-group-item text-muted">No linked transactions for this year.</li>
-      {% endfor %}
-    </ul>
-    {% if transaction_page.has_other_pages %}
-      <nav class="card-footer d-flex align-items-center gap-3" aria-label="Transaction history pages">
-        {% if transaction_page.has_previous %}<a href="{% querystring year=year page=transaction_page.previous_page_number %}">Previous</a>{% endif %}
-        <span>Page {{ transaction_page.number }} of {{ transaction_page.paginator.num_pages }}</span>
-        {% if transaction_page.has_next %}<a href="{% querystring year=year page=transaction_page.next_page_number %}">Next</a>{% endif %}
-      </nav>
-    {% endif %}
-  </div>
-
-  <div class="card shadow-sm">
-    <h3 class="card-header h6 mb-0">Recurring expenses</h3>
-    <ul class="list-group list-group-flush">
-      {% for expense in recurring_expenses %}
-        <li class="list-group-item d-flex flex-wrap justify-content-between gap-2">
-          <div>
-            <a class="fw-semibold" href="{% url 'ledger:recurring_expense_update' expense.pk %}">{{ expense.name }}</a>
-            <div class="small text-muted">{{ expense.subcategory.name }} · {{ expense.get_frequency_display }}{% if not expense.is_active %} · Inactive{% endif %}</div>
-          </div>
-          <span>${{ expense.amount|floatformat:2|intcomma }}</span>
-        </li>
-      {% empty %}
-        <li class="list-group-item text-muted">No linked recurring expenses.</li>
-      {% endfor %}
-    </ul>
-    <div class="card-footer small text-muted">Totals reflect posted transactions.</div>
-  </div>
+<section class="card">
+  <h2 class="card-header h6 mb-0">Recurring expense definitions</h2>
+  <ul class="list-group list-group-flush">
+    {% for expense in recurring_expenses %}
+      <li class="list-group-item d-flex flex-wrap justify-content-between gap-2">
+        <div>
+          <a class="fw-semibold" href="{% url 'ledger:recurring_expense_update' expense.pk %}">{{ expense.name }}</a>
+          <div class="small text-muted">{{ expense.get_asset_transaction_purpose_display }} · {{ expense.get_frequency_display }}{% if not expense.is_active %} · Inactive{% endif %}</div>
+        </div>
+        <span>{{ expense.amount|money }}</span>
+      </li>
+    {% empty %}
+      <li class="list-group-item text-muted">No linked recurring expenses.</li>
+    {% endfor %}
+  </ul>
+  <div class="card-footer small text-muted">Totals reflect posted transactions.</div>
 </section>

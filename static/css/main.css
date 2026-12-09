@@ -841,3 +841,34 @@ hr.gradient {
   height: 2px;
   background: linear-gradient(to right, transparent, #3498db, transparent);
 }
+
+/* MoneyPro equipment financials */
+.equipment-financials {
+  font-variant-numeric: tabular-nums;
+}
+
+.equipment-summary strong {
+  color: var(--color-secondary);
+  font-size: clamp(1.35rem, 1.05rem + 1vw, 2rem);
+  line-height: 1.2;
+  margin-top: .25rem;
+  overflow-wrap: anywhere;
+}
+
+.equipment-tabs {
+  --bs-nav-link-color: var(--color-secondary);
+  --bs-nav-link-hover-color: var(--mp-link-hover);
+  --bs-nav-tabs-link-active-color: var(--color-secondary);
+  --bs-nav-tabs-link-active-bg: color-mix(in srgb, var(--mp-accent), transparent 87%);
+  --bs-nav-tabs-link-active-border-color: var(--mp-accent) var(--mp-accent) transparent;
+}
+
+.equipment-tabs .nav-link.active {
+  font-weight: 700;
+}
+
+@media (max-width: 359.98px) {
+  .equipment-summary > .col {
+    width: 100%;
+  }
+}

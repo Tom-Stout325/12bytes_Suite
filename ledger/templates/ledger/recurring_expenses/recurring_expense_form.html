@@ -105,7 +105,7 @@
                   <div class="col-12 col-md-3" id="teamWrap"><div class="fw-semibold small text-muted">Team <span id="teamReq" class="badge bg-danger d-none">Required</span></div>{{ form.team|as_crispy_field }}</div>
                   <div class="col-12 col-md-3" id="jobWrap"><div class="fw-semibold small text-muted">Job <span id="jobReq" class="badge bg-danger d-none">Required</span></div>{{ form.job|as_crispy_field }}</div>
                   <div class="col-12 col-md-3" id="receiptWrap"><div class="fw-semibold small text-muted">Receipt <span id="receiptReq" class="badge bg-danger d-none">Required</span></div>{{ form.receipt|as_crispy_field }}</div>
-                  <div class="col-12 col-md-6"><span id="assetReq" class="badge bg-danger d-none">Required</span>{{ form.asset|as_crispy_field }}</div>
+                  <div class="col-12 col-md-6"><span id="assetReq" class="badge bg-danger d-none">Required</span>{{ form.asset|as_crispy_field }}{% include "ledger/partials/_equipment_purpose.html" %}</div>
                   <div class="col-12">{{ form.notes|as_crispy_field }}</div>
                 </div>
               </div>

@@ -1,0 +1,140 @@
+{% extends "index.html" %}
+{% load formatting %}
+{% block title %}{{ asset.name }} | MoneyPro Equipment{% endblock %}
+{% block content %}
+<div class="container-fluid px-2 px-md-3 py-3 equipment-financials">
+  {% include "assets/_moneypro_breadcrumb.html" %}
+  <header class="d-flex flex-wrap justify-content-between align-items-start gap-3 mb-3">
+    <div>
+      <h1 class="h4 mb-1">{{ asset.name }}</h1>
+      <div class="text-muted">{{ asset.asset_type.name }}{% if asset.manufacturer or asset.model %} · {{ asset.manufacturer }} {{ asset.model }}{% endif %}</div>
+      <span class="badge {% if asset.is_active %}text-bg-success{% else %}text-bg-secondary{% endif %}">{% if asset.is_active %}Active{% else %}Inactive{% endif %}</span>
+      <span class="badge text-bg-light border">{% if asset.is_flightplan_equipment %}FlightPlan{% else %}MoneyPro only{% endif %}</span>
+    </div>
+    <div class="d-flex flex-wrap gap-2">
+      {% if asset.is_active %}<a class="btn btn-brand" href="{% url 'ledger:transaction_create' %}?asset={{ asset.pk }}">Add Expense</a>{% endif %}
+      <a class="btn btn-outline-secondary" href="{% url 'moneypro_equipment:asset_update' asset.pk %}">Edit</a>
+      <div class="dropdown">
+        <button class="btn btn-outline-secondary dropdown-toggle" type="button" data-bs-toggle="dropdown" aria-expanded="false">Actions</button>
+        <ul class="dropdown-menu dropdown-menu-end">
+          {% if asset.is_active %}
+            <li><form method="post">{% csrf_token %}<button class="dropdown-item" name="action" value="archive">Mark inactive</button></form></li>
+          {% endif %}
+          <li><a class="dropdown-item text-danger" href="{% url 'moneypro_equipment:asset_delete' asset.pk %}">Delete equipment</a></li>
+        </ul>
+      </div>
+    </div>
+  </header>
+
+  <nav class="nav nav-tabs equipment-tabs flex-wrap mb-3" aria-label="Equipment sections">
+    <a class="nav-link{% if tab == 'overview' %} active{% endif %}" {% if tab == 'overview' %}aria-current="page"{% endif %} href="?tab=overview&amp;year={{ year|stringformat:'d' }}">Overview</a>
+    <a class="nav-link{% if tab == 'expenses' %} active{% endif %}" {% if tab == 'expenses' %}aria-current="page"{% endif %} href="?tab=expenses&amp;year={{ year|stringformat:'d' }}">Expenses</a>
+    <a class="nav-link{% if tab == 'documents' %} active{% endif %}" {% if tab == 'documents' %}aria-current="page"{% endif %} href="?tab=documents&amp;year={{ year|stringformat:'d' }}">Documents</a>
+    <a class="nav-link{% if tab == 'depreciation' %} active{% endif %}" {% if tab == 'depreciation' %}aria-current="page"{% endif %} href="?tab=depreciation&amp;year={{ year|stringformat:'d' }}">Depreciation</a>
+  </nav>
+
+  {% if tab == "overview" or tab == "expenses" %}
+    <form method="get" class="row g-2 align-items-end justify-content-md-end mb-3">
+      <input type="hidden" name="tab" value="{{ tab }}">
+      <div class="col-12 col-sm-auto">
+        <label for="equipment-year" class="form-label small mb-1">Year</label>
+        <input id="equipment-year" class="form-control" name="year" type="number" min="1" max="9998" value="{{ year|stringformat:'d' }}" required>
+      </div>
+      {% if tab == "expenses" %}
+        <div class="col-auto">
+          <label for="equipment-purpose-filter" class="form-label small mb-1">Transaction purpose</label>
+          <select id="equipment-purpose-filter" class="form-select" name="purpose">
+            <option value="">All purposes</option>
+            {% for value, label in purpose_choices %}<option value="{{ value }}"{% if value == purpose %} selected{% endif %}>{{ label }}</option>{% endfor %}
+          </select>
+        </div>
+      {% endif %}
+      <div class="col-auto"><button class="btn btn-outline-secondary">Apply</button></div>
+    </form>
+  {% endif %}
+
+  {% if tab == "overview" %}
+    <div class="row row-cols-2 row-cols-lg-4 g-2 mb-3 equipment-summary">
+      <div class="col"><div class="card card-body h-100"><span class="small text-muted">Original purchase price</span><strong>{{ asset.purchase_price|money }}</strong></div></div>
+      <div class="col"><div class="card card-body h-100"><span class="small text-muted">{{ year|stringformat:"d" }} operating expenses</span><strong>{{ asset.year_operating|money }}</strong></div></div>
+      <div class="col"><div class="card card-body h-100"><span class="small text-muted">Lifetime operating expenses</span><strong>{{ asset.lifetime_operating|money }}</strong></div></div>
+      <div class="col"><div class="card card-body h-100"><span class="small text-muted">Total recorded cost of ownership</span><strong>{{ asset.ownership_cost|money }}</strong></div></div>
+    </div>
+
+    {% if asset.unclassified_count %}
+      <div class="alert alert-warning">
+        Ownership and operating totals exclude {{ asset.unclassified_count }} unclassified transaction{{ asset.unclassified_count|pluralize }}
+        totaling {{ asset.unclassified_amount|money }} across all years. Classify them for a more complete picture.
+        <a class="alert-link" href="?tab=expenses&amp;year={{ year|stringformat:'d' }}&amp;purpose=unclassified">Review this year’s unclassified transactions</a>
+      </div>
+    {% endif %}
+
+    <dl class="card card-body mb-3">
+      <div class="row g-2">
+        <dt class="col-8">Recorded Acquisition Transactions</dt><dd class="col-4 text-end mb-0">{{ asset.linked_acquisitions|money }}</dd>
+        {% if acquisition_difference %}
+          <dt class="col-8">Difference from original purchase price</dt><dd class="col-4 text-end mb-0">{{ acquisition_difference|money }}</dd>
+        {% endif %}
+        {% if asset.year_improvements %}
+          <dt class="col-8">{{ year|stringformat:"d" }} capital improvements</dt><dd class="col-4 text-end mb-0">{{ asset.year_improvements|money }}</dd>
+        {% endif %}
+        {% if asset.lifetime_improvements %}
+          <dt class="col-8">Lifetime capital improvements</dt><dd class="col-4 text-end mb-0">{{ asset.lifetime_improvements|money }}</dd>
+        {% endif %}
+        {% if asset.disposed_date or asset.disposal_price != None or asset.disposal_count %}
+          <dt class="col-8">Recorded disposal price</dt><dd class="col-4 text-end mb-0">{% if asset.disposal_price != None %}{{ asset.disposal_price|money }}{% else %}—{% endif %}</dd>
+          <dt class="col-8">Linked disposal proceeds</dt><dd class="col-4 text-end mb-0">{% if asset.disposal_count %}{{ asset.linked_disposal|money }}{% else %}—{% endif %}</dd>
+        {% endif %}
+      </div>
+    </dl>
+    {% include "assets/assets/_moneypro_operating_breakdown.html" %}
+    <section class="card card-body">
+      <h2 class="h6">Equipment details</h2>
+      <dl class="row mb-0">
+        <dt class="col-sm-4">Equipment type</dt><dd class="col-sm-8">{{ asset.asset_type.name }}</dd>
+        {% if asset.manufacturer %}<dt class="col-sm-4">Manufacturer</dt><dd class="col-sm-8">{{ asset.manufacturer }}</dd>{% endif %}
+        {% if asset.model %}<dt class="col-sm-4">Model</dt><dd class="col-sm-8">{{ asset.model }}</dd>{% endif %}
+        <dt class="col-sm-4">Purchase date</dt><dd class="col-sm-8">{{ asset.purchase_date|date:"M j, Y" }}</dd>
+        {% if asset.serial_number %}<dt class="col-sm-4">Serial number</dt><dd class="col-sm-8 text-break">{{ asset.serial_number }}</dd>{% endif %}
+        {% if asset.faa_registration %}<dt class="col-sm-4">FAA registration</dt><dd class="col-sm-8">{{ asset.faa_registration }}</dd>{% endif %}
+        {% if asset.disposed_date %}<dt class="col-sm-4">Disposal date</dt><dd class="col-sm-8">{{ asset.disposed_date|date:"M j, Y" }}</dd>{% endif %}
+        {% if asset.notes %}<dt class="col-sm-4">Notes</dt><dd class="col-sm-8">{{ asset.notes|linebreaksbr }}</dd>{% endif %}
+      </dl>
+    </section>
+  {% elif tab == "expenses" %}
+    {% include "assets/assets/_moneypro_activity.html" %}
+  {% elif tab == "documents" %}
+    <section class="card mb-3">
+      <h2 class="card-header h6 mb-0">Purchase receipt</h2>
+      <div class="card-body">
+        {% if asset.receipt %}<a href="{% url 'moneypro_equipment:asset_receipt' asset.pk %}">Download purchase receipt</a>
+        {% else %}<a href="{% url 'moneypro_equipment:asset_update' asset.pk %}">Add a purchase receipt</a>{% endif %}
+      </div>
+    </section>
+    <section class="card">
+      <h2 class="card-header h6 mb-0">Linked transaction receipts</h2>
+      <ul class="list-group list-group-flush">
+        {% for tx in receipt_page %}
+          <li class="list-group-item d-flex flex-wrap justify-content-between gap-2">
+            <a href="{% url 'ledger:transaction_detail' tx.pk %}">{{ tx.description }} · {{ tx.date|date:"M j, Y" }}</a>
+            <a href="{% url 'moneypro_equipment:transaction_receipt' asset.pk tx.pk %}">Download receipt</a>
+          </li>
+        {% empty %}<li class="list-group-item text-muted">No linked transaction receipts.</li>{% endfor %}
+      </ul>
+      {% include "assets/assets/_moneypro_pagination.html" with results=receipt_page %}
+    </section>
+  {% else %}
+    <section class="card card-body">
+      <h2 class="h6">Recorded depreciation details</h2>
+      <p class="small text-muted">This section shows recorded depreciation settings.</p>
+      <dl class="row mb-0">
+        <dt class="col-sm-5">Recorded acquisition cost</dt><dd class="col-sm-7">{{ asset.purchase_price|money }}</dd>
+        <dt class="col-sm-5">Placed in service</dt><dd class="col-sm-7">{{ asset.placed_in_service_date|date:"M j, Y"|default:"—" }}</dd>
+        <dt class="col-sm-5">Depreciation method</dt><dd class="col-sm-7">{{ asset.get_depreciation_method_display }}</dd>
+        <dt class="col-sm-5">Useful life</dt><dd class="col-sm-7">{{ asset.useful_life_years }} years</dd>
+        <dt class="col-sm-5">Section 179 amount</dt><dd class="col-sm-7">{% if asset.section_179_amount != None %}{{ asset.section_179_amount|money }}{% else %}—{% endif %}</dd>
+      </dl>
+    </section>
+  {% endif %}
+</div>
+{% endblock %}

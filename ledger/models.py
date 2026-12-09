@@ -11,6 +11,7 @@ from django.utils.text import slugify
 
 from core.models import Business, BusinessOwnedModelMixin
 from assets.models import Asset
+from ledger.equipment import AssetTransactionPurpose, RECURRING_PURPOSES, validate_asset_purpose
 from vehicles.models import Vehicle
 from django.db import transaction
 from django.db.models import Max
@@ -433,6 +434,9 @@ class Transaction(BusinessOwnedModelMixin):
     invoice_number    = models.CharField(max_length=25, blank=True)
     receipt           = models.FileField(upload_to="receipts/transactions/", blank=True, null=True)
     asset             = models.ForeignKey(Asset, on_delete=models.PROTECT, related_name="transactions", null=True, blank=True)
+    asset_transaction_purpose = models.CharField(
+        "Equipment transaction purpose", max_length=24, choices=AssetTransactionPurpose.choices, blank=True, default="",
+    )
     transport_type    = models.CharField(max_length=20, choices=TRANSPORT_CHOICES, blank=True, default="")
     vehicle           = models.ForeignKey(Vehicle, on_delete=models.PROTECT, related_name="transactions", null=True, blank=True,)
     notes             = models.TextField(blank=True)
@@ -441,6 +445,13 @@ class Transaction(BusinessOwnedModelMixin):
 
     class Meta:
         ordering = ["-date", "-id"]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(asset__isnull=True, asset_transaction_purpose="")
+                | Q(asset__isnull=False, asset_transaction_purpose__in=AssetTransactionPurpose.values),
+                name="ledger_transaction_equipment_purpose",
+            ),
+        ]
 
     def clean(self):
         super().clean()
@@ -450,6 +461,17 @@ class Transaction(BusinessOwnedModelMixin):
         # -------------------------
         if self.asset_id and self.business_id and self.asset.business_id != self.business_id:
             raise ValidationError({"asset": "Select equipment for this business."})
+
+        posting = self.trans_type
+        if self.subcategory_id:
+            subcategory = self.subcategory
+            posting = (subcategory.account_type or "expense").lower()
+            if subcategory.effective_schedule_c_line() == Category.ScheduleCLine.RETURNS_ALLOWANCES:
+                posting = "income"
+        validate_asset_purpose(
+            has_asset=bool(self.asset_id), purpose=self.asset_transaction_purpose,
+            posting=posting,
+        )
 
         if self.subcategory_id and self.business_id and self.subcategory.business_id != self.business_id:
             raise ValidationError({"subcategory": "Subcategory does not belong to this business."})
@@ -487,7 +509,7 @@ class Transaction(BusinessOwnedModelMixin):
         # Auto type consistency (driven by SubCategory.account_type)
         # -------------------------
         sc = self.subcategory
-        expected_type = (sc.account_type or "expense").lower()
+        expected_type = posting
         valid_types = {c[0] for c in Transaction.TransactionType.choices}
         if expected_type not in valid_types:
             expected_type = Transaction.TransactionType.EXPENSE
@@ -823,6 +845,9 @@ class RecurringExpense(BusinessOwnedModelMixin):
     invoice_number    = models.CharField(max_length=25, blank=True)
     receipt           = models.FileField(upload_to="receipts/recurring_expenses/", blank=True, null=True)
     asset             = models.ForeignKey(Asset, on_delete=models.PROTECT, related_name="recurring_expenses", null=True, blank=True)
+    asset_transaction_purpose = models.CharField(
+        "Equipment transaction purpose", max_length=24, choices=[(purpose.value, purpose.label) for purpose in RECURRING_PURPOSES], blank=True, default="",
+    )
     transport_type    = models.CharField(max_length=20, choices=Transaction.TRANSPORT_CHOICES, blank=True, default="")
     vehicle           = models.ForeignKey(Vehicle, on_delete=models.PROTECT, related_name="recurring_expenses", null=True, blank=True)
     notes             = models.TextField(blank=True)
@@ -837,6 +862,13 @@ class RecurringExpense(BusinessOwnedModelMixin):
 
     class Meta:
         ordering = ["next_run_date", "name"]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(asset__isnull=True, asset_transaction_purpose="")
+                | Q(asset__isnull=False, asset_transaction_purpose__in=RECURRING_PURPOSES),
+                name="ledger_recurring_equipment_purpose",
+            ),
+        ]
 
     def clean(self):
         super().clean()
@@ -849,6 +881,17 @@ class RecurringExpense(BusinessOwnedModelMixin):
 
         if self.asset_id and self.business_id and self.asset.business_id != self.business_id:
             raise ValidationError({"asset": "Select equipment for this business."})
+
+        posting = self.trans_type
+        if self.subcategory_id:
+            subcategory = self.subcategory
+            posting = (subcategory.account_type or "expense").lower()
+            if subcategory.effective_schedule_c_line() == Category.ScheduleCLine.RETURNS_ALLOWANCES:
+                posting = "income"
+        validate_asset_purpose(
+            has_asset=bool(self.asset_id), purpose=self.asset_transaction_purpose,
+            posting=posting, recurring=True,
+        )
 
         if self.subcategory_id and self.business_id and self.subcategory.business_id != self.business_id:
             raise ValidationError({"subcategory": "Subcategory does not belong to this business."})
@@ -974,6 +1017,7 @@ class RecurringExpense(BusinessOwnedModelMixin):
             invoice_number=self.invoice_number,
             receipt=self.receipt,
             asset=self.asset,
+            asset_transaction_purpose=self.asset_transaction_purpose,
             transport_type=self.transport_type,
             vehicle=self.vehicle,
             notes=self.notes,

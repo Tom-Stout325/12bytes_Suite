@@ -1,0 +1,36 @@
+{% load formatting %}
+<section class="card mb-3" aria-labelledby="operating-breakdown-title">
+  <h2 id="operating-breakdown-title" class="card-header h6 mb-0">Operating expense breakdown</h2>
+  <div class="table-responsive">
+    <table class="table align-middle mb-0" aria-labelledby="operating-breakdown-title">
+      <thead>
+        <tr>
+          <th scope="col">Category / Subcategory</th>
+          <th scope="col" class="text-end">{{ year|stringformat:"d" }}</th>
+          <th scope="col" class="text-end">Lifetime</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in operating_breakdown %}
+          <tr>
+            <th scope="row" class="fw-normal">
+              <span>{{ row.category__name }}</span>
+              <span class="d-block small text-muted">{{ row.subcategory__name }}</span>
+            </th>
+            <td class="text-end">{{ row.selected_year|money }}</td>
+            <td class="text-end">{{ row.lifetime|money }}</td>
+          </tr>
+        {% empty %}
+          <tr><td colspan="3" class="text-muted">No classified operating expenses.</td></tr>
+        {% endfor %}
+      </tbody>
+      <tfoot class="table-light fw-semibold">
+        <tr>
+          <th scope="row">Total</th>
+          <td class="text-end">{{ asset.year_operating|money }}</td>
+          <td class="text-end">{{ asset.lifetime_operating|money }}</td>
+        </tr>
+      </tfoot>
+    </table>
+  </div>
+</section>

@@ -1,0 +1,105 @@
+{% extends "index.html" %}
+{% load formatting %}
+{% block title %}Equipment | MoneyPro{% endblock %}
+{% block content %}
+<div class="container-fluid px-2 px-md-3 py-3 equipment-financials">
+  {% include "assets/_moneypro_breadcrumb.html" %}
+  <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
+    <h1 class="h4 mb-0">Equipment</h1>
+    <div class="d-flex flex-wrap gap-2">
+      <a class="btn btn-outline-secondary" href="{% url 'moneypro_equipment:asset_type_list' %}">Equipment Types</a>
+      <a class="btn btn-outline-secondary" href="{% url 'exports:assets_csv' %}">Export CSV</a>
+      <a class="btn btn-brand" href="{% url 'moneypro_equipment:asset_create' %}">Add Equipment</a>
+    </div>
+  </div>
+
+  <form method="get" class="card card-body mb-3">
+    <div class="row g-2 align-items-end">
+      <div class="col-12 col-lg">
+        <label for="equipment-search" class="form-label small mb-1">Search equipment</label>
+        <input id="equipment-search" name="q" type="search" class="form-control" value="{{ search }}" placeholder="Name, manufacturer, model or serial">
+      </div>
+      <div class="col-6 col-lg">
+        <label for="equipment-type" class="form-label small mb-1">Type</label>
+        <select id="equipment-type" name="type" class="form-select">
+          <option value="">All types</option>
+          {% for type in type_choices %}<option value="{{ type.pk }}"{% if type.pk|stringformat:"s" == type_filter %} selected{% endif %}>{{ type.name }}</option>{% endfor %}
+        </select>
+      </div>
+      <div class="col-6 col-lg">
+        <label for="equipment-status" class="form-label small mb-1">Status</label>
+        <select id="equipment-status" name="status" class="form-select">
+          <option value="active"{% if status == "active" %} selected{% endif %}>Active</option>
+          <option value="inactive"{% if status == "inactive" %} selected{% endif %}>Inactive</option>
+          <option value="disposed"{% if status == "disposed" %} selected{% endif %}>Disposed</option>
+          <option value="all"{% if status == "all" %} selected{% endif %}>All</option>
+        </select>
+      </div>
+      <div class="col-6 col-lg-auto">
+        <label for="equipment-visibility" class="form-label small mb-1">Application visibility</label>
+        <select id="equipment-visibility" name="visibility" class="form-select">
+          <option value="">All equipment</option>
+          <option value="flightplan"{% if visibility == "flightplan" %} selected{% endif %}>FlightPlan equipment</option>
+          <option value="moneypro"{% if visibility == "moneypro" %} selected{% endif %}>MoneyPro-only equipment</option>
+        </select>
+      </div>
+      <div class="col-6 col-lg-2">
+        <label for="equipment-year" class="form-label small mb-1">Summary year</label>
+        <input id="equipment-year" name="year" type="number" class="form-control" min="1" max="9998" value="{{ year|stringformat:'d' }}" required>
+      </div>
+      <div class="col-auto"><button class="btn btn-outline-secondary">Apply</button></div>
+    </div>
+  </form>
+
+  <p class="small text-muted mb-2">Summary for the filtered equipment below.</p>
+  <div class="row row-cols-2 row-cols-lg-4 g-2 mb-3 equipment-summary">
+    <div class="col"><div class="card card-body h-100"><span class="small text-muted">Active equipment</span><strong>{{ portfolio.active_count }}</strong></div></div>
+    <div class="col"><div class="card card-body h-100"><span class="small text-muted">Recorded acquisition cost</span><strong>{{ portfolio.recorded_acquisition|money }}</strong></div></div>
+    <div class="col"><div class="card card-body h-100"><span class="small text-muted">{{ year|stringformat:"d" }} operating expenses</span><strong>{{ portfolio.year_operating|money }}</strong></div></div>
+    <div class="col"><div class="card card-body h-100"><span class="small text-muted">Lifetime recorded cost of ownership</span><strong>{{ portfolio.ownership_cost|money }}</strong></div></div>
+  </div>
+  {% if portfolio.unclassified_count %}
+    <p class="alert alert-warning py-2">{{ portfolio.unclassified_count }} linked transaction{{ portfolio.unclassified_count|pluralize }} need{{ portfolio.unclassified_count|pluralize:"s," }} classification. Ownership and expense totals exclude those amounts.</p>
+  {% endif %}
+
+  {% if assets %}
+    <div class="d-lg-none vstack gap-2">
+      {% for asset in assets %}
+        <article class="card card-body">
+          <div class="d-flex justify-content-between align-items-start gap-2">
+            <div>
+              <a class="fw-semibold" href="{% url 'moneypro_equipment:asset_detail' asset.pk %}?year={{ year|stringformat:'d' }}">{{ asset.name }}</a>
+              <div class="small text-muted">{{ asset.asset_type.name }} · {% if asset.disposed_date %}Disposed{% elif asset.is_active %}Active{% else %}Inactive{% endif %}</div>
+              {% if asset.is_flightplan_equipment %}<span class="badge text-bg-light border">FlightPlan</span>{% endif %}
+            </div>
+            <a class="btn btn-outline-secondary btn-sm" href="{% url 'moneypro_equipment:asset_update' asset.pk %}" aria-label="Edit {{ asset.name }}">Edit</a>
+          </div>
+          <dl class="row small mt-2 mb-0">
+            <dt class="col-7">Purchase price</dt><dd class="col-5 text-end text-break">{{ asset.purchase_price|money }}</dd>
+            <dt class="col-7">{{ year|stringformat:"d" }} operating expenses</dt><dd class="col-5 text-end text-break">{{ asset.year_operating|money }}</dd>
+            <dt class="col-7">Recorded ownership cost</dt><dd class="col-5 text-end text-break mb-0">{{ asset.ownership_cost|money }}</dd>
+          </dl>
+        </article>
+      {% endfor %}
+    </div>
+    <div class="card d-none d-lg-block table-responsive">
+      <table class="table table-hover align-middle mb-0">
+        <thead><tr><th scope="col">Equipment</th><th scope="col">Type</th><th scope="col">Purchased</th><th scope="col" class="text-end">Purchase price</th><th scope="col" class="text-end">{{ year|stringformat:"d" }} operating expenses</th><th scope="col" class="text-end">Recorded ownership cost</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead>
+        <tbody>
+          {% for asset in assets %}
+            <tr>
+              <th scope="row"><a href="{% url 'moneypro_equipment:asset_detail' asset.pk %}?year={{ year|stringformat:'d' }}">{{ asset.name }}</a> {% if asset.is_flightplan_equipment %}<span class="badge text-bg-light border">FlightPlan</span>{% endif %}</th>
+              <td>{{ asset.asset_type.name }}</td><td>{{ asset.purchase_date|date:"M j, Y" }}</td>
+              <td class="text-end">{{ asset.purchase_price|money }}</td><td class="text-end">{{ asset.year_operating|money }}</td><td class="text-end">{{ asset.ownership_cost|money }}</td>
+              <td>{% if asset.disposed_date %}Disposed{% elif asset.is_active %}Active{% else %}Inactive{% endif %}</td>
+              <td><a class="btn btn-outline-secondary btn-sm" href="{% url 'moneypro_equipment:asset_update' asset.pk %}" aria-label="Edit {{ asset.name }}">Edit</a></td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <p class="text-muted">No equipment matches these filters.</p>
+  {% endif %}
+</div>
+{% endblock %}

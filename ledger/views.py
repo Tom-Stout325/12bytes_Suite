@@ -29,6 +29,8 @@ from .forms import (
 
 from assets.models import Asset
 
+from .equipment import AssetTransactionPurpose
+
 from .models import (
     Contact,
     SubCategory,
@@ -134,6 +136,7 @@ class TransactionCreateView(LoginRequiredMixin, CreateView):
                 Asset, pk=asset_id, business=self.request.business, is_active=True,
             )
             initial["asset"] = self.preselected_asset.pk
+            initial["asset_transaction_purpose"] = AssetTransactionPurpose.UNCLASSIFIED
         return initial
 
     def get_context_data(self, **kwargs):

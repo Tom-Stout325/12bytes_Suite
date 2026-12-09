@@ -1,0 +1,14 @@
+{% load formatting %}
+<section class="card mb-3">
+  <h2 class="card-header h6 mb-0">{{ breakdown_title }}</h2>
+  <ul class="list-group list-group-flush">
+    {% for row in category_totals %}
+      <li class="list-group-item d-flex justify-content-between gap-3">
+        <span>{{ row.category__name }} / {{ row.subcategory__name }}</span>
+        <span class="text-nowrap">{{ row.total|money }}</span>
+      </li>
+    {% empty %}
+      <li class="list-group-item text-muted">No matching transactions for this year.</li>
+    {% endfor %}
+  </ul>
+</section>

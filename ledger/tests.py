@@ -4,12 +4,15 @@ from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
-from django.test import TestCase
+from django.db import IntegrityError, connection, transaction
+from django.db.migrations.executor import MigrationExecutor
+from django.test import TestCase, TransactionTestCase
 from django.urls import reverse
 
 from accounts.models import CompanyProfile
 from assets.models import Asset, AssetType
 from core.models import Business, BusinessMembership
+from ledger.equipment import AssetTransactionPurpose as Purpose
 from ledger.models import Category, Job, RecurringExpense, SubCategory, Transaction
 
 
@@ -157,10 +160,12 @@ class TransactionAssetCreationTests(TestCase):
                                   create_equipment_asset="on", equipment_asset_type=self.asset_type.pk),
         )
         self.assertRedirects(response, reverse("ledger:transaction_list"))
-        asset = Transaction.objects.select_related("asset").get().asset
+        ledger_transaction = Transaction.objects.select_related("asset").get()
+        asset = ledger_transaction.asset
         self.assertEqual(asset.business, self.business)
         self.assertEqual(asset.asset_type, self.asset_type)
         self.assertFalse(asset.is_flightplan_equipment)
+        self.assertEqual(ledger_transaction.asset_transaction_purpose, Purpose.ACQUISITION)
         self.assertEqual(asset.purchase_date, date(2026, 8, 27))
         self.assertEqual(asset.placed_in_service_date, date(2026, 8, 27))
         self.assertEqual(asset.purchase_price, Decimal("1299.00"))
@@ -279,6 +284,7 @@ class TransactionAssetCreationTests(TestCase):
         create_url = reverse("ledger:recurring_expense_create")
         data = {
             "name": "Storage", "asset": asset.pk, "subcategory": self.office.pk,
+            "asset_transaction_purpose": Purpose.OPERATING_EXPENSE,
             "description": "Storage", "amount": "55.00", "frequency": "monthly",
             "day_of_month": 1, "next_run_date": "2026-01-01", "is_active": "on",
         }
@@ -297,4 +303,129 @@ class TransactionAssetCreationTests(TestCase):
         process_url = reverse("ledger:process_recurring_expenses")
         for _ in range(2):
             self.client.post(process_url, {"process_year": 2026, "process_month": 1})
-        self.assertEqual(Transaction.objects.get().asset, asset)
+        posted = Transaction.objects.get()
+        self.assertEqual(posted.asset, asset)
+        self.assertEqual(posted.asset_transaction_purpose, Purpose.OPERATING_EXPENSE)
+        self.client.post(edit_url, {**data, "asset_transaction_purpose": Purpose.MAINTENANCE})
+        posted.refresh_from_db()
+        self.assertEqual(posted.asset_transaction_purpose, Purpose.OPERATING_EXPENSE)
+
+    def test_historical_purpose_classification_preservation_and_unlink(self):
+        asset = self.make_asset()
+        create = reverse("ledger:transaction_create")
+        self.client.post(create, self.transaction_data(self.office, asset=asset.pk))
+        entry = Transaction.objects.get()
+        self.assertEqual(entry.asset_transaction_purpose, Purpose.UNCLASSIFIED)
+        update = reverse("ledger:transaction_update", args=[entry.pk])
+        self.assertContains(self.client.get(update), "Equipment transaction purpose")
+        data = self.transaction_data(self.office, asset=asset.pk, asset_transaction_purpose=Purpose.REPAIR)
+        self.assertRedirects(self.client.post(update, data), reverse("ledger:transaction_list"))
+        entry.refresh_from_db()
+        self.assertEqual(entry.asset_transaction_purpose, Purpose.REPAIR)
+        self.assertContains(self.client.get(reverse("ledger:transaction_detail", args=[entry.pk])), "Repair")
+        category = Category.objects.create(business=self.business, name="Maintenance costs", category_type="expense")
+        changed = SubCategory.objects.create(business=self.business, category=category, name="Other costs")
+        self.assertRedirects(self.client.post(update, {**data, "subcategory": changed.pk}), reverse("ledger:transaction_list"))
+        entry.refresh_from_db()
+        self.assertEqual(entry.category, category)
+        self.assertEqual(entry.asset_transaction_purpose, Purpose.REPAIR)
+        self.assertRedirects(self.client.post(update, {**data, "asset": ""}), reverse("ledger:transaction_list"))
+        entry.refresh_from_db()
+        self.assertIsNone(entry.asset_id)
+        self.assertEqual(entry.asset_transaction_purpose, "")
+        self.assertEqual(Transaction.objects.count(), 1)
+
+    def test_incompatible_purpose_and_direction_combinations(self):
+        asset = self.make_asset()
+        income = Category.objects.create(business=self.business, name="Revenue", category_type="income")
+        deposit = SubCategory.objects.create(business=self.business, category=income, name="Sale", account_type="income")
+        transfer = SubCategory.objects.create(business=self.business, category=self.category, name="Transfer", account_type="journal")
+        for association, purpose, posting in (
+            (None, Purpose.REPAIR, self.office),
+            (asset, "", self.office),
+            (asset, "unknown", self.office),
+            (asset, Purpose.REPAIR, deposit),
+            (asset, Purpose.OPERATING_EXPENSE, transfer),
+            (asset, Purpose.DISPOSAL, self.office),
+        ):
+            with self.subTest(purpose=purpose, posting=posting, asset=association):
+                entry = Transaction(
+                    business=self.business, asset=association, subcategory=posting,
+                    description="Invalid", asset_transaction_purpose=purpose,
+                )
+                with self.assertRaises(ValidationError) as error:
+                    entry.save()
+                self.assertIn("asset_transaction_purpose", error.exception.message_dict)
+        invalid_recurring = RecurringExpense(
+            business=self.business, asset=asset, subcategory=self.office, name="Purchase",
+            description="Purchase", asset_transaction_purpose=Purpose.ACQUISITION,
+        )
+        with self.assertRaises(ValidationError):
+            invalid_recurring.save()
+
+    def test_purpose_association_database_constraint(self):
+        asset = self.make_asset()
+        entry = Transaction.objects.create(
+            business=self.business, asset=asset, subcategory=self.office,
+            description="Repair", asset_transaction_purpose=Purpose.REPAIR,
+        )
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            Transaction.objects.filter(pk=entry.pk).update(asset=None)
+
+    def test_purchase_creation_rejects_refund_and_income(self):
+        income = Category.objects.create(business=self.business, name="Revenue", category_type="income")
+        deposit = SubCategory.objects.create(business=self.business, category=income, name="Sale", account_type="income")
+        for subcategory, refund in ((self.office, "on"), (deposit, "")):
+            response = self.client.post(reverse("ledger:transaction_create"), self.transaction_data(
+                subcategory, create_equipment_asset="on", equipment_asset_type=self.asset_type.pk, is_refund=refund,
+            ))
+            self.assertIn("create_equipment_asset", response.context["form"].errors)
+        self.assertFalse(Asset.objects.exists())
+        self.assertFalse(Transaction.objects.exists())
+
+
+class EquipmentPurposeMigrationTests(TransactionTestCase):
+    previous = ("ledger", "0006_alter_job_options")
+    current = ("ledger", "0008_equipment_purpose_constraints")
+
+    def test_backfill_retains_associations_without_inferring_purpose(self):
+        self.addCleanup(lambda: MigrationExecutor(connection).migrate([self.current]))
+        before = MigrationExecutor(connection).migrate([self.previous]).apps
+        business = before.get_model("core", "Business").objects.create(name="Legacy Ledger", slug="legacy-ledger")
+        asset_type = before.get_model("assets", "AssetType").objects.create(
+            business=business, name="Equipment", slug="equipment",
+        )
+        asset = before.get_model("assets", "Asset").objects.create(
+            business=business, asset_type=asset_type, name="Device", purchase_date=date(2026, 1, 1),
+            purchase_price=Decimal("749"),
+        )
+        category = before.get_model("ledger", "Category").objects.create(
+            business=business, name="Equipment", slug="equipment", category_type="expense",
+        )
+        subcategory = before.get_model("ledger", "SubCategory").objects.create(
+            business=business, category=category, name="Repairs", slug="repairs",
+        )
+        record_data = {
+            "business": business, "category": category, "subcategory": subcategory,
+            "description": "Repair", "amount": Decimal("749"), "trans_type": "expense", "is_refund": True,
+        }
+        ids = {}
+        for name in ("Transaction", "RecurringExpense"):
+            model = before.get_model("ledger", name)
+            extra = {"name": "Repair plan"} if name == "RecurringExpense" else {}
+            linked = model.objects.create(asset=asset, **record_data, **extra)
+            unlinked = model.objects.create(**record_data, **extra)
+            ids[name] = linked.pk, unlinked.pk
+
+        after = MigrationExecutor(connection).migrate([self.current]).apps
+        for name, (linked_pk, unlinked_pk) in ids.items():
+            model = after.get_model("ledger", name)
+            linked = model.objects.get(pk=linked_pk)
+            unlinked = model.objects.get(pk=unlinked_pk)
+            self.assertEqual(linked.asset_id, asset.pk)
+            self.assertEqual(linked.asset_transaction_purpose, "unclassified")
+            self.assertEqual(linked.amount, Decimal("749"))
+            self.assertEqual(linked.trans_type, "expense")
+            self.assertTrue(linked.is_refund)
+            self.assertIsNone(unlinked.asset_id)
+            self.assertEqual(unlinked.asset_transaction_purpose, "")

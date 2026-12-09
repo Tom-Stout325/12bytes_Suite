@@ -1,10 +1,12 @@
 # ledger/admin.py
 from __future__ import annotations
 
+from django import forms
 from django.contrib import admin
 from django.db.models import QuerySet
 
 from core.models import BusinessMembership
+from .forms import EquipmentPurposeFormMixin
 from .models import Category, Job, Contact, SubCategory, Team, Transaction, RecurringExpense, RecurringExpenseRun
 
 
@@ -82,8 +84,13 @@ class TeamAdmin(BusinessAdminMixin):
     search_fields = ("name",)
 
 
+class EquipmentPurposeAdminForm(EquipmentPurposeFormMixin, forms.ModelForm):
+    pass
+
+
 @admin.register(Transaction)
 class TransactionAdmin(BusinessAdminMixin):
+    form = EquipmentPurposeAdminForm
     list_display = ("date", "description", "amount", "category", "subcategory", "business")
     list_filter = ("category", "business")
     search_fields = ("description", "notes", "invoice_number")
@@ -92,6 +99,7 @@ class TransactionAdmin(BusinessAdminMixin):
 
 @admin.register(RecurringExpense)
 class RecurringExpenseAdmin(BusinessAdminMixin):
+    form = EquipmentPurposeAdminForm
     list_display = ("name", "amount", "subcategory", "frequency", "next_run_date", "last_run_date", "is_active", "business")
     list_filter = ("frequency", "is_active", "business")
     search_fields = ("name", "description", "notes", "invoice_number")

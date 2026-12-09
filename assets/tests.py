@@ -4,6 +4,7 @@ from io import StringIO
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
+from django.core.files.base import ContentFile
 from django.core.management import call_command
 from django.db import connection
 from django.db.migrations.executor import MigrationExecutor
@@ -16,6 +17,7 @@ from assets.forms import AssetForm
 from core.models import Business, BusinessMembership
 from flightlogs.models import FlightLog
 from drones.models import BatteryFamily, DroneModel
+from ledger.equipment import AssetTransactionPurpose as Purpose
 from ledger.models import Category, RecurringExpense, SubCategory, Transaction
 
 
@@ -232,7 +234,8 @@ class EquipmentTests(TestCase):
         url = reverse("moneypro_equipment:asset_list")
 
         active = self.client.get(url)
-        self.assertEqual(active.context["active_equipment"], {"count": 1, "cost": Decimal("1000")})
+        self.assertEqual(active.context["portfolio"]["active_count"], 1)
+        self.assertEqual(active.context["portfolio"]["recorded_acquisition"], Decimal("1000"))
         self.assertContains(active, "Flight equipment")
         self.assertNotContains(active, trailer.name)
         self.assertContains(active, 'id="suiteMoneyProMenu"')
@@ -278,44 +281,149 @@ class EquipmentTests(TestCase):
 
     def test_moneypro_detail_summarizes_signed_postings_without_double_counting(self):
         asset = self.equipment("Trailer")
+        asset.purchase_price = Decimal("8000")
+        asset.disposal_price = Decimal("3000")
+        asset.save()
         category = Category.objects.create(business=self.business, name="Equipment", category_type="expense")
         operating = SubCategory.objects.create(business=self.business, category=category, name="Repairs")
         purchase = SubCategory.objects.create(
             business=self.business, category=category, name="Equipment purchase", account_type="asset",
         )
-        for description, day, amount, subcategory, refund in [
-            ("Purchase", date(2026, 1, 1), "1000", purchase, False),
-            ("Repair", date(2026, 2, 1), "120", operating, False),
-            ("Repair refund", date(2026, 3, 1), "20", operating, True),
-            ("Earlier cost", date(2025, 12, 1), "30", operating, False),
-        ]:
-            Transaction.objects.create(
-                business=self.business, asset=asset, date=day, amount=Decimal(amount),
-                subcategory=subcategory, description=description, is_refund=refund,
-            )
-        RecurringExpense.objects.create(
-            business=self.business, asset=asset, subcategory=operating,
-            name="Roadside plan", description="Roadside plan", amount=Decimal("900"),
+        income = Category.objects.create(business=self.business, name="Income", category_type="income")
+        disposal = SubCategory.objects.create(
+            business=self.business, category=income, name="Equipment sale", account_type="income",
         )
         url = reverse("moneypro_equipment:asset_detail", args=[asset.pk])
+
+        def post(description, amount, purpose, subcategory=operating, *, year=2026, refund=False):
+            return Transaction.objects.create(
+                business=self.business, asset=asset, date=date(year, 1, 1), amount=Decimal(amount),
+                subcategory=subcategory, description=description, is_refund=refund,
+                asset_transaction_purpose=purpose,
+            )
+
+        post("Purchase", "8000", Purpose.ACQUISITION, purchase)
+        post("Repair", "749", Purpose.REPAIR)
+        initial = self.client.get(url, {"year": 2026})
+        summary = initial.context["asset"]
+        self.assertContains(initial, "Recorded Acquisition Transactions")
+        self.assertNotContains(initial, "Difference from original purchase price")
+        self.assertNotContains(initial, "capital improvements")
+        self.assertEqual((summary.purchase_price, summary.year_operating, summary.ownership_cost), (8000, 749, 8749))
+        self.assertEqual(summary.linked_acquisitions, 8000)
+
+        post("Repair refund", "100", Purpose.REPAIR, refund=True)
+        summary = self.client.get(url, {"year": 2026}).context["asset"]
+        self.assertEqual((summary.year_operating, summary.ownership_cost), (649, 8649))
+
+        post("Upgrade", "500", Purpose.CAPITAL_IMPROVEMENT, purchase)
+        post("Unknown transaction", "200", Purpose.UNCLASSIFIED)
+        post("Disposal", "3000", Purpose.DISPOSAL, disposal)
+        post("Disposal refund", "25", Purpose.DISPOSAL, disposal, refund=True)
+        recurring = RecurringExpense.objects.create(
+            business=self.business, asset=asset, subcategory=operating, asset_transaction_purpose=Purpose.MAINTENANCE,
+            name="Roadside plan", description="Roadside plan", amount=Decimal("30"),
+        )
         response = self.client.get(url, {"year": 2026})
-        self.assertEqual(response.context["year_totals"], {"expense": 100, "acquisition": 1000, "other": 0})
-        self.assertEqual(response.context["lifetime_totals"]["expense"], 130)
-        self.assertEqual(list(response.context["category_totals"].values_list("total", flat=True)), [1000, 100])
-        self.assertContains(response, "Expense, purpose unclassified")
-        self.assertContains(response, "Roadside plan")
-        self.assertContains(response, "$-20.00")
-        self.assertNotContains(response, "Earlier cost")
-        self.assertNotContains(response, "cost of ownership")
-        self.assertContains(self.client.get(url, {"year": 2025}), "Earlier cost")
+        summary = response.context["asset"]
+        self.assertEqual((summary.year_operating, summary.lifetime_improvements, summary.ownership_cost), (649, 500, 9149))
+        self.assertEqual((summary.unclassified_count, summary.unclassified_amount), (1, 200))
+        self.assertEqual((summary.disposal_price, summary.linked_disposal), (3000, 2975))
+        self.assertContains(response, "$9,149.00")
+        self.assertContains(response, "1 unclassified transaction")
+        self.assertContains(response, "Recorded disposal price")
+        self.assertContains(response, "Linked disposal proceeds")
+
+        recurring.process(as_of=date(2025, 1, 1))
+        prior_year = self.client.get(url, {"year": 2025})
+        previous = prior_year.context["asset"]
+        self.assertEqual(
+            list(prior_year.context["operating_breakdown"].values_list(
+                "subcategory__name", "selected_year", "lifetime",
+            )),
+            [("Repairs", Decimal("30"), Decimal("679"))],
+        )
+        self.assertContains(prior_year, "Lifetime capital improvements")
+        self.assertNotContains(prior_year, "2025 capital improvements")
+        self.assertContains(prior_year, 'scope="row">Total</th>')
+        self.assertEqual((previous.year_operating, previous.lifetime_operating, previous.ownership_cost), (30, 679, 9179))
+        expenses = self.client.get(url, {"year": 2026, "tab": "expenses", "purpose": "repair"})
+        self.assertContains(expenses, "Roadside plan")
+        self.assertContains(expenses, "-$100.00")
+        self.assertEqual(list(expenses.context["category_totals"].values_list("total", flat=True)), [649])
+        self.assertNotContains(expenses, "Unknown transaction")
+        unclassified = self.client.get(url, {"year": 2026, "tab": "expenses", "purpose": "unclassified"})
+        self.assertContains(unclassified, "Unknown transaction")
+        self.assertContains(unclassified, "Classify")
         overview = self.client.get(reverse("moneypro_equipment:asset_list"), {"year": 2026})
-        self.assertEqual(overview.context["year_totals"], response.context["year_totals"])
+        self.assertEqual(overview.context["portfolio"]["ownership_cost"], previous.ownership_cost)
+        self.assertEqual(overview.context["portfolio"]["year_operating"], 649)
+        self.assertContains(self.client.get(url, {"tab": "depreciation"}), "Recorded depreciation details")
+        post("Acquisition refund", "50", Purpose.ACQUISITION, purchase, refund=True)
+        reconciliation = self.client.get(url, {"year": 2026})
+        self.assertContains(reconciliation, "Difference from original purchase price")
+        self.assertEqual(reconciliation.context["acquisition_difference"], Decimal("-50"))
+        self.assertEqual(reconciliation.context["asset"].ownership_cost, previous.ownership_cost)
         self.assertRedirects(
             self.client.post(reverse("moneypro_equipment:asset_delete", args=[asset.pk])),
             url, fetch_redirect_response=False,
         )
         self.assertContains(self.client.get(url), "linked to financial records")
         self.assertTrue(Asset.objects.filter(pk=asset.pk).exists())
+
+    @override_settings(STORAGES={
+        "default": {"BACKEND": "django.core.files.storage.InMemoryStorage"},
+        "staticfiles": {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"},
+    })
+    def test_equipment_document_downloads_require_business_and_linked_transaction(self):
+        asset = self.equipment("Camera")
+        other = self.equipment("Unrelated")
+        category = Category.objects.create(business=self.business, name="Equipment", category_type="expense")
+        subcategory = SubCategory.objects.create(business=self.business, category=category, name="Repair")
+        asset.receipt.save("receipt.pdf", ContentFile(b"purchase"))
+        posting = Transaction.objects.create(
+            business=self.business, asset=asset, subcategory=subcategory, description="Camera repair",
+            asset_transaction_purpose=Purpose.REPAIR,
+        )
+        posting.receipt.save("repair.pdf", ContentFile(b"repair"))
+        url = reverse("moneypro_equipment:asset_detail", args=[asset.pk])
+        document = reverse("moneypro_equipment:transaction_receipt", args=[asset.pk, posting.pk])
+        self.assertContains(self.client.get(url, {"tab": "documents"}), document)
+        response = self.client.get(document)
+        self.assertEqual(b"".join(response.streaming_content), b"repair")
+        self.assertEqual(self.client.get(reverse("moneypro_equipment:transaction_receipt", args=[other.pk, posting.pk])).status_code, 404)
+        membership = BusinessMembership.objects.get(user=self.user)
+        membership.business = self.other_business
+        membership.save()
+        CompanyProfile.objects.create(business=self.other_business, created_by=self.user, company_name="Other Business")
+        self.assertEqual(self.client.get(document).status_code, 404)
+        self.assertEqual(self.client.get(reverse("moneypro_equipment:asset_receipt", args=[asset.pk])).status_code, 404)
+
+    def test_financials_exclude_legacy_cross_business_posting_and_include_inactive_equipment(self):
+        asset = self.equipment("Retired equipment")
+        foreign_type = AssetType.objects.create(business=self.other_business, name="Equipment")
+        foreign_asset = self.equipment("Foreign equipment", business=self.other_business, asset_type=foreign_type)
+        foreign_category = Category.objects.create(business=self.other_business, name="Costs", category_type="expense")
+        foreign_subcategory = SubCategory.objects.create(
+            business=self.other_business, category=foreign_category, name="Repairs",
+        )
+        foreign_transaction = Transaction.objects.create(
+            business=self.other_business, asset=foreign_asset, subcategory=foreign_subcategory,
+            description="Foreign repair sample", amount=Decimal("999"),
+            asset_transaction_purpose=Purpose.REPAIR, date=date(2026, 1, 1),
+        )
+        # Emulate a legacy link created outside the normal model validation path.
+        Transaction.objects.filter(pk=foreign_transaction.pk).update(asset=asset)
+        url = reverse("moneypro_equipment:asset_detail", args=[asset.pk])
+        self.assertRedirects(self.client.post(url, {"action": "archive"}), url)
+        detail = self.client.get(url, {"year": 2026})
+        self.assertEqual(detail.context["asset"].ownership_cost, Decimal("1000"))
+        self.assertNotContains(self.client.get(url, {"year": 2026, "tab": "expenses"}), "Foreign repair sample")
+        response = self.client.get(reverse("moneypro_equipment:asset_list"), {"status": "inactive", "year": 2026})
+        self.assertEqual(list(response.context["assets"]), [asset])
+        self.assertEqual(response.context["portfolio"]["active_count"], 0)
+        self.assertEqual(response.context["portfolio"]["year_operating"], 0)
+        self.assertEqual(response.context["portfolio"]["ownership_cost"], 1000)
 
     def test_user_facing_delete_protects_flight_history_in_both_contexts(self):
         asset = self.equipment("Aircraft with history", model=self.model)
@@ -343,7 +451,7 @@ class EquipmentTests(TestCase):
         for visibility, expected in (("", [drone, trailer]), ("flightplan", [drone]), ("moneypro", [trailer])):
             response = self.client.get(moneypro, {"visibility": visibility})
             self.assertEqual(list(response.context["assets"]), expected)
-            self.assertEqual(response.context["active_equipment"]["count"], 2)
+            self.assertEqual(response.context["portfolio"]["active_count"], len(expected))
         self.assertContains(self.client.get(moneypro), 'border">FlightPlan</span>', count=2)
         for action in ("asset_detail", "asset_update", "asset_delete"):
             self.assertEqual(self.client.get(reverse(f"assets:{action}", args=[trailer.pk])).status_code, 404)
@@ -532,6 +640,7 @@ class FlightPlanEquipmentMigrationTests(TransactionTestCase):
         posting = {
             "business": business, "asset": general_equipment, "category": category, "subcategory": subcategory,
             "description": "Equipment insurance", "amount": Decimal("50"), "trans_type": "expense",
+            "asset_transaction_purpose": "unclassified",
         }
         transaction = before.get_model("ledger", "Transaction").objects.create(**posting)
         recurring = before.get_model("ledger", "RecurringExpense").objects.create(name="Insurance", **posting)

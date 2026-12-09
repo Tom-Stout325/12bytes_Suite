@@ -10,6 +10,15 @@
   const teamSel = document.getElementById("id_team");
   const jobSel = document.getElementById("id_job");
   const assetSel = document.getElementById("id_asset");
+  const purpose = document.getElementById("id_asset_transaction_purpose");
+  const purposeWrap = document.getElementById("equipment-purpose");
+  if (assetSel && purpose && purposeWrap) {
+    purposeWrap.hidden = !assetSel.value && !purposeWrap.querySelector(".invalid-feedback");
+    assetSel.addEventListener("change", () => {
+      purpose.value = assetSel.value ? "unclassified" : "";
+      purposeWrap.hidden = !assetSel.value;
+    });
+  }
   const receiptInput = document.getElementById("id_receipt");
   const invoiceInput = document.getElementById("id_invoice_number");
   const clearInvoiceBtn = document.getElementById("clearInvoiceBtn");

@@ -5,13 +5,12 @@
 
 {% block content %}
 <div class="container-fluid px-2 px-md-3 py-3">
-  {% include "assets/_moneypro_breadcrumb.html" %}
 
   <!-- Header -->
   <div class="d-flex flex-column flex-md-row justify-content-between align-items-md-center gap-2 mb-3">
     <div>
       <h1 class="h4 mb-0 text-secondary-brand">Equipment</h1>
-      <div class="text-muted small">{% if moneypro_equipment %}Business equipment and expenses{% else %}Equipment designated for FlightPlan{% endif %}</div>
+      <div class="text-muted small">Equipment designated for FlightPlan</div>
     </div>
     <div class="d-grid d-md-flex gap-2">
       <a class="btn btn-outline-secondary" href="{% url equipment_namespace|add:":asset_type_list" %}">
@@ -20,54 +19,30 @@
       <a class="btn btn-brand" href="{% url equipment_namespace|add:":asset_create" %}">
         <i class="fa-solid fa-plus me-1"></i> Add Equipment
       </a>
-      {% if not moneypro_equipment %}
+
       {% if show_all %}
         <a class="btn btn-outline-secondary" href="?{% if type_filter %}type={{ type_filter|urlencode }}{% endif %}">Show Active Equipment</a>
       {% else %}
         <a class="btn btn-outline-secondary" href="?show=all{% if type_filter %}&amp;type={{ type_filter|urlencode }}{% endif %}">Show All Equipment</a>
       {% endif %}
-      {% endif %}
-      <a class="btn btn-outline-secondary" href="{% url 'exports:assets_csv' %}{% if not moneypro_equipment %}?visibility=flightplan{% endif %}">
+
+      <a class="btn btn-outline-secondary" href="{% url 'exports:assets_csv' %}?visibility=flightplan">
         <i class="fa-solid fa-file-csv me-1"></i> Export CSV
       </a>
     </div>
   </div>
 
-  {% if moneypro_equipment %}
-    <div class="row g-2 mb-3">
-      <div class="col-12 col-sm-4"><div class="card h-100 shadow-sm"><div class="card-body">
-        <div class="small text-muted">Active equipment</div>
-        <div class="fw-semibold">{{ active_equipment.count }}</div>
-      </div></div></div>
-      <div class="col-12 col-sm-4"><div class="card h-100 shadow-sm"><div class="card-body">
-        <div class="small text-muted">Recorded acquisition cost of active equipment</div>
-        <div class="fw-semibold">${{ active_equipment.cost|floatformat:2|intcomma }}</div>
-      </div></div></div>
-      <div class="col-12 col-sm-4"><div class="card h-100 shadow-sm"><div class="card-body">
-        <div class="small text-muted">Linked postings for {{ year|stringformat:'d' }}</div>
-        <div>Expense, purpose unclassified <strong>${{ year_totals.expense|floatformat:2|intcomma }}</strong></div>
-        <div>Asset <strong>${{ year_totals.acquisition|floatformat:2|intcomma }}</strong></div>
-        <div>Other <strong>${{ year_totals.other|floatformat:2|intcomma }}</strong></div>
-      </div></div></div>
-    </div>
-    <p class="text-muted small">Expense postings can include purchases and operating costs. Summaries cover all equipment in this business for the selected year.</p>
-  {% endif %}
+
 
   <!-- Filters -->
   <div class="card shadow-sm border-0 rounded-4 mb-3">
     <div class="card-body p-3">
       <form method="get" class="row g-2 align-items-end">
-        {% if moneypro_equipment %}
-          <div class="col-12 col-md">
-            <label for="equipment-search" class="form-label small mb-1">Search equipment</label>
-            <input id="equipment-search" name="q" type="search" class="form-control" value="{{ search }}" placeholder="Name, manufacturer, model or serial">
-          </div>
-        {% elif show_all %}
-          <input type="hidden" name="show" value="all">
-        {% endif %}
-        <div class="col-12 col-md-{% if moneypro_equipment %}2{% else %}4{% endif %}">
+        {% if show_all %}<input type="hidden" name="show" value="all">{% endif %}
+
+        <div class="col-12 col-md-4">
           <label for="equipment-type" class="form-label small text-muted mb-1">Type</label>
-          <select id="equipment-type" name="type" class="form-select"{% if not moneypro_equipment %} onchange="this.form.submit()"{% endif %}>
+          <select id="equipment-type" name="type" class="form-select" onchange="this.form.submit()">
             <option value="">All</option>
             {% for type in type_choices %}
               <option value="{{ type.pk }}" {% if type.pk|stringformat:'s' == type_filter %}selected{% endif %}>{{ type.name }}</option>
@@ -75,30 +50,7 @@
           </select>
         </div>
 
-        {% if moneypro_equipment %}
-          <div class="col-6 col-md-2">
-            <label for="equipment-status" class="form-label small mb-1">Status</label>
-            <select id="equipment-status" name="status" class="form-select">
-              <option value="active"{% if status == "active" %} selected{% endif %}>Active</option>
-              <option value="inactive"{% if status == "inactive" %} selected{% endif %}>Inactive</option>
-              <option value="disposed"{% if status == "disposed" %} selected{% endif %}>Disposed</option>
-              <option value="all"{% if status == "all" %} selected{% endif %}>All</option>
-            </select>
-          </div>
-          <div class="col-6 col-md-2">
-            <label for="equipment-year" class="form-label small mb-1">Summary year</label>
-            <input id="equipment-year" name="year" type="number" class="form-control" min="1" max="9998" value="{{ year|stringformat:'d' }}" required>
-          </div>
-          <div class="col-12 col-md-auto">
-            <label for="equipment-visibility" class="form-label small mb-1">Application visibility</label>
-            <select id="equipment-visibility" name="visibility" class="form-select">
-              <option value="">All equipment</option>
-              <option value="flightplan"{% if visibility == "flightplan" %} selected{% endif %}>FlightPlan equipment</option>
-              <option value="moneypro"{% if visibility == "moneypro" %} selected{% endif %}>MoneyPro-only equipment</option>
-            </select>
-          </div>
-          <div class="col-auto"><button class="btn btn-outline-secondary" type="submit">Apply</button></div>
-        {% else %}
+
         <div class="col-12 col-md-8 d-flex justify-content-md-end">
           {% if type_filter %}
             <a class="btn btn-outline-secondary mt-2 mt-md-0" href="{% url equipment_namespace|add:":asset_list" %}{% if show_all %}?show=all{% endif %}">
@@ -106,7 +58,7 @@
             </a>
           {% endif %}
         </div>
-        {% endif %}
+
       </form>
     </div>
   </div>
@@ -120,10 +72,10 @@
         <div class="d-md-none">
           <div class="list-group list-group-flush">
             {% for a in assets %}
-              <a class="list-group-item list-group-item-action p-3" href="{% url equipment_namespace|add:":asset_detail" a.pk %}{% if moneypro_equipment %}?year={{ year|stringformat:'d' }}{% endif %}">
+              <a class="list-group-item list-group-item-action p-3" href="{% url equipment_namespace|add:":asset_detail" a.pk %}">
                 <div class="d-flex justify-content-between align-items-start gap-2">
                   <div>
-                    <div class="fw-semibold">{{ a.name }} {% if moneypro_equipment and a.is_flightplan_equipment %}<span class="badge text-bg-light border">FlightPlan</span>{% endif %}</div>
+                    <div class="fw-semibold">{{ a.name }} </div>
                     <div class="small text-muted">
                       {{ a.asset_type.name }}{% if a.disposed_date %} · Disposed{% endif %} • Purchased {{ a.purchase_date|date:"m/d/Y" }}
                     </div>
@@ -137,7 +89,7 @@
                   </div>
                   <div class="text-end">
                     <div class="fw-semibold">${{ a.purchase_price|floatformat:2|intcomma }}</div>
-                    <div class="small text-muted">{% if moneypro_equipment %}Purchase price{% else %}Basis{% endif %}</div>
+                    <div class="small text-muted">Basis</div>
                   </div>
                 </div>
               </a>
@@ -163,12 +115,12 @@
                 {% for a in assets %}
                   <tr>
                     <td class="ps-3">
-                      <a class="text-decoration-none fw-semibold" href="{% url equipment_namespace|add:":asset_detail" a.pk %}{% if moneypro_equipment %}?year={{ year|stringformat:'d' }}{% endif %}">
+                      <a class="text-decoration-none fw-semibold" href="{% url equipment_namespace|add:":asset_detail" a.pk %}">
                         {{ a.name }}
                       </a>
-                      {% if moneypro_equipment and a.is_flightplan_equipment %}<span class="badge text-bg-light border">FlightPlan</span>{% endif %}
+
                     </td>
-                    <td>{{ a.asset_type.name }}{% if moneypro_equipment and a.disposed_date %}<div class="small text-muted">Disposed</div>{% endif %}</td>
+                    <td>{{ a.asset_type.name }}</td>
                     <td>{{ a.purchase_date|date:"m/d/Y" }}</td>
                     <td class="text-end">${{ a.purchase_price|floatformat:2|intcomma }}</td>
                     <td class="text-center">
@@ -179,7 +131,7 @@
                       {% endif %}
                     </td>
                     <td class="text-end pe-3">
-                      <a class="btn btn-sm btn-outline-primary" href="{% url equipment_namespace|add:":asset_detail" a.pk %}{% if moneypro_equipment %}?year={{ year|stringformat:'d' }}{% endif %}" title="View">
+                      <a class="btn btn-sm btn-outline-primary" href="{% url equipment_namespace|add:":asset_detail" a.pk %}" title="View">
                         <i class="fa-solid fa-eye"></i>
                       </a>
                       <a class="btn btn-sm btn-outline-secondary" href="{% url equipment_namespace|add:":asset_update" a.pk %}" title="Edit">

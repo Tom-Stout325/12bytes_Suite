@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from assets.models import Asset
+from ledger.equipment import AssetTransactionPurpose
 
 from django.db import transaction
 from django.utils.text import slugify
@@ -339,7 +340,6 @@ def save_transaction_with_optional_asset(*, form, business):
     """Save a transaction and its explicitly requested equipment record as one unit."""
     ledger_transaction = form.save(commit=False)
     ledger_transaction.business = business
-    ledger_transaction.save()
 
     if form.cleaned_data.get("create_equipment_asset") and not ledger_transaction.asset_id:
         asset = Asset(
@@ -353,7 +353,9 @@ def save_transaction_with_optional_asset(*, form, business):
         asset.full_clean()
         asset.save()
         ledger_transaction.asset = asset
-        ledger_transaction.save(update_fields=["asset", "updated_at"])
+        ledger_transaction.asset_transaction_purpose = AssetTransactionPurpose.ACQUISITION
+
+    ledger_transaction.save()
 
     form.save_m2m()
     return ledger_transaction

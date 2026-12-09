@@ -61,6 +61,7 @@
             <div class="mb-2">
               <div class="text-muted small">Equipment</div>
               <a href="{% url 'moneypro_equipment:asset_detail' transaction.asset_id %}">{{ transaction.asset.name }}</a>
+              <div class="small">{{ transaction.get_asset_transaction_purpose_display }}</div>
             </div>
           {% endif %}
 
