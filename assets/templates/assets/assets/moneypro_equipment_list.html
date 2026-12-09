@@ -52,11 +52,13 @@
   </form>
 
   <p class="small text-muted mb-2">Summary for the filtered equipment below.</p>
-  <div class="row row-cols-2 row-cols-lg-4 g-2 mb-3 equipment-summary">
-    <div class="col"><div class="card card-body h-100"><span class="small text-muted">Active equipment</span><strong>{{ portfolio.active_count }}</strong></div></div>
-    <div class="col"><div class="card card-body h-100"><span class="small text-muted">Recorded acquisition cost</span><strong>{{ portfolio.recorded_acquisition|money }}</strong></div></div>
-    <div class="col"><div class="card card-body h-100"><span class="small text-muted">{{ year|stringformat:"d" }} operating expenses</span><strong>{{ portfolio.year_operating|money }}</strong></div></div>
-    <div class="col"><div class="card card-body h-100"><span class="small text-muted">Lifetime recorded cost of ownership</span><strong>{{ portfolio.ownership_cost|money }}</strong></div></div>
+  <div class="kpi-grid equipment-summary mb-3">
+    {% with year_label=year|stringformat:"d"|add:" operating expenses" %}
+      {% include "assets/assets/_moneypro_summary_card.html" with label="Active equipment" value=portfolio.active_count accent="kpi-accent-secondary" icon="fa-box-open" only %}
+      {% include "assets/assets/_moneypro_summary_card.html" with label="Recorded acquisition cost" value=portfolio.recorded_acquisition accent="kpi-accent-success" icon="fa-cart-shopping" currency=True only %}
+      {% include "assets/assets/_moneypro_summary_card.html" with label=year_label value=portfolio.year_operating accent="kpi-accent-danger" icon="fa-receipt" currency=True only %}
+      {% include "assets/assets/_moneypro_summary_card.html" with label="Lifetime recorded cost of ownership" value=portfolio.ownership_cost accent="kpi-accent-primary" icon="fa-calculator" currency=True only %}
+    {% endwith %}
   </div>
   {% if portfolio.unclassified_count %}
     <p class="alert alert-warning py-2">{{ portfolio.unclassified_count }} linked transaction{{ portfolio.unclassified_count|pluralize }} need{{ portfolio.unclassified_count|pluralize:"s," }} classification. Ownership and expense totals exclude those amounts.</p>

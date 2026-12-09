@@ -54,11 +54,13 @@
   {% endif %}
 
   {% if tab == "overview" %}
-    <div class="row row-cols-2 row-cols-lg-4 g-2 mb-3 equipment-summary">
-      <div class="col"><div class="card card-body h-100"><span class="small text-muted">Original purchase price</span><strong>{{ asset.purchase_price|money }}</strong></div></div>
-      <div class="col"><div class="card card-body h-100"><span class="small text-muted">{{ year|stringformat:"d" }} operating expenses</span><strong>{{ asset.year_operating|money }}</strong></div></div>
-      <div class="col"><div class="card card-body h-100"><span class="small text-muted">Lifetime operating expenses</span><strong>{{ asset.lifetime_operating|money }}</strong></div></div>
-      <div class="col"><div class="card card-body h-100"><span class="small text-muted">Total recorded cost of ownership</span><strong>{{ asset.ownership_cost|money }}</strong></div></div>
+    <div class="kpi-grid equipment-summary mb-3">
+      {% with year_label=year|stringformat:"d"|add:" operating expenses" %}
+        {% include "assets/assets/_moneypro_summary_card.html" with label="Original purchase price" value=asset.purchase_price accent="kpi-accent-success" icon="fa-cart-shopping" currency=True only %}
+        {% include "assets/assets/_moneypro_summary_card.html" with label=year_label value=asset.year_operating accent="kpi-accent-danger" icon="fa-receipt" currency=True only %}
+        {% include "assets/assets/_moneypro_summary_card.html" with label="Lifetime operating expenses" value=asset.lifetime_operating accent="kpi-accent-danger" icon="fa-clock-rotate-left" currency=True only %}
+        {% include "assets/assets/_moneypro_summary_card.html" with label="Total recorded cost of ownership" value=asset.ownership_cost accent="kpi-accent-primary" icon="fa-calculator" currency=True only %}
+      {% endwith %}
     </div>
 
     {% if asset.unclassified_count %}

@@ -1,0 +1,6 @@
+{% load formatting %}
+<div class="kpi-card equipment-kpi {{ accent }}">
+  <div class="kpi-label">{{ label }}</div>
+  <div class="kpi-icon" aria-hidden="true"><i class="fa-solid {{ icon }}"></i></div>
+  <p class="kpi-value">{% if currency %}{{ value|money }}{% else %}{{ value }}{% endif %}</p>
+</div>
