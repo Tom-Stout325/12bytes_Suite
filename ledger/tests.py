@@ -1,19 +1,24 @@
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
+from threading import Barrier
+from unittest import skipUnless
 from decimal import Decimal
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
+from django.core import signing
 from django.core.exceptions import ValidationError
-from django.db import IntegrityError, connection, transaction
+from django.db import IntegrityError, close_old_connections, connection, transaction
 from django.db.migrations.executor import MigrationExecutor
-from django.test import TestCase, TransactionTestCase
+from django.test import Client, TestCase, TransactionTestCase
 from django.urls import reverse
 
 from accounts.models import CompanyProfile
 from assets.models import Asset, AssetType
 from core.models import Business, BusinessMembership
-from ledger.equipment import AssetTransactionPurpose as Purpose
-from ledger.models import Category, Job, RecurringExpense, SubCategory, Transaction
+from ledger.equipment import AssetTransactionPurpose as Purpose, lock_equipment_business
+from ledger.services import save_transaction_with_optional_asset
+from ledger.models import Category, EquipmentPurchaseSubmission, Job, RecurringExpense, SubCategory, Transaction
 
 
 class JobOrderingTests(TestCase):
@@ -143,6 +148,17 @@ class TransactionAssetCreationTests(TestCase):
             "description": "Propeller adapters", "transport_type": "", "notes": "",
         }
         data.update(overrides)
+        data.setdefault("equipment_mode", "existing" if data.get("asset") else "none")
+        return data
+
+    def purchase_data(self, subcategory=None, **overrides):
+        url = reverse("ledger:transaction_create")
+        token = self.client.get(url).context["form"]["purchase_token"].value()
+        data = self.transaction_data(
+            subcategory, equipment_mode="new", purchase_token=token,
+            **{"purchase-name": "Camera Drone", "purchase-asset_type": self.asset_type.pk},
+        )
+        data.update(overrides)
         return data
 
     def test_equipment_expense_does_not_create_asset_without_opt_in(self):
@@ -156,14 +172,16 @@ class TransactionAssetCreationTests(TestCase):
     def test_explicit_fixed_asset_choice_creates_scoped_asset(self):
         response = self.client.post(
             reverse("ledger:transaction_create"),
-            self.transaction_data(description="Camera drone", amount="1299.00",
-                                  create_equipment_asset="on", equipment_asset_type=self.asset_type.pk),
+            self.purchase_data(description="Camera drone", amount="1299.00", **{
+                "purchase-manufacturer": "Example", "purchase-model": "Field camera", "purchase-serial_number": "EQ-001",
+            }),
         )
         self.assertRedirects(response, reverse("ledger:transaction_list"))
         ledger_transaction = Transaction.objects.select_related("asset").get()
         asset = ledger_transaction.asset
         self.assertEqual(asset.business, self.business)
         self.assertEqual(asset.asset_type, self.asset_type)
+        self.assertEqual((asset.manufacturer, asset.model, asset.serial_number), ("Example", "Field camera", "EQ-001"))
         self.assertFalse(asset.is_flightplan_equipment)
         self.assertEqual(ledger_transaction.asset_transaction_purpose, Purpose.ACQUISITION)
         self.assertEqual(asset.purchase_date, date(2026, 8, 27))
@@ -180,12 +198,13 @@ class TransactionAssetCreationTests(TestCase):
     def test_editing_existing_transaction_does_not_duplicate_asset(self):
         self.client.post(
             reverse("ledger:transaction_create"),
-            self.transaction_data(create_equipment_asset="on", equipment_asset_type=self.asset_type.pk),
+            self.purchase_data(),
         )
         ledger_transaction = Transaction.objects.get()
         response = self.client.post(
             reverse("ledger:transaction_update", args=[ledger_transaction.pk]),
-            self.transaction_data(description="Updated equipment", asset=ledger_transaction.asset_id),
+            self.transaction_data(description="Updated equipment", asset=ledger_transaction.asset_id,
+                                  revision=ledger_transaction.updated_at.isoformat()),
         )
         self.assertRedirects(response, reverse("ledger:transaction_list"))
         self.assertEqual(Asset.objects.count(), 1)
@@ -195,21 +214,125 @@ class TransactionAssetCreationTests(TestCase):
     def test_other_business_asset_type_is_rejected(self):
         response = self.client.post(
             reverse("ledger:transaction_create"),
-            self.transaction_data(create_equipment_asset="on", equipment_asset_type=self.other_asset_type.pk),
+            self.purchase_data(**{"purchase-asset_type": self.other_asset_type.pk}),
         )
         self.assertEqual(response.status_code, 200)
         self.assertFalse(Transaction.objects.exists())
         self.assertFalse(Asset.objects.exists())
 
     def test_asset_failure_rolls_back_transaction(self):
-        with patch("ledger.services.Asset.full_clean", side_effect=ValidationError("bad asset")):
-            with self.assertRaises(ValidationError):
-                self.client.post(
-                    reverse("ledger:transaction_create"),
-                    self.transaction_data(create_equipment_asset="on", equipment_asset_type=self.asset_type.pk),
-                )
+        data = self.purchase_data()
+        with patch("ledger.services.Asset.save", side_effect=ValidationError("Unable to save equipment.")):
+            response = self.client.post(reverse("ledger:transaction_create"), data)
+        self.assertContains(response, "Unable to save equipment.")
         self.assertFalse(Transaction.objects.exists())
         self.assertFalse(Asset.objects.exists())
+
+    def test_transaction_failure_rolls_back_new_equipment(self):
+        data = self.purchase_data()
+        with patch("ledger.models.Transaction.save", side_effect=ValidationError("Unable to save transaction.")):
+            response = self.client.post(reverse("ledger:transaction_create"), data)
+        self.assertContains(response, "Unable to save transaction.")
+        self.assertFalse(Transaction.objects.exists())
+        self.assertFalse(Asset.objects.exists())
+
+    def test_asset_required_purchase_and_retry_with_serial(self):
+        self.equipment.requires_asset = True
+        self.equipment.save()
+        data = self.purchase_data(**{"purchase-serial_number": "EQ-410"})
+        url = reverse("ledger:transaction_create")
+        self.assertRedirects(self.client.post(url, data), reverse("ledger:transaction_list"))
+        entry = Transaction.objects.get()
+        self.assertEqual(entry.asset_transaction_purpose, Purpose.ACQUISITION)
+        self.assertRedirects(
+            self.client.post(url, data), reverse("ledger:transaction_detail", args=[entry.pk]),
+        )
+        self.assertEqual(Transaction.objects.count(), 1)
+        self.assertEqual(Asset.objects.count(), 1)
+
+    def test_completed_purchase_survives_unlink_and_asset_and_transaction_deletion(self):
+        create_url = reverse("ledger:transaction_create")
+        data = self.purchase_data()
+        self.assertRedirects(self.client.post(create_url, data), reverse("ledger:transaction_list"))
+        entry = Transaction.objects.get()
+        asset_id = entry.asset_id
+        detail = reverse("ledger:transaction_detail", args=[entry.pk])
+        self.assertEqual(EquipmentPurchaseSubmission.objects.get().transaction, entry)
+
+        update = reverse("ledger:transaction_update", args=[entry.pk])
+        self.assertRedirects(self.client.post(update, self.transaction_data(
+            revision=entry.updated_at.isoformat(), equipment_mode="none",
+        )), reverse("ledger:transaction_list"))
+        self.assertRedirects(self.client.post(create_url, data), detail)
+        self.assertEqual(Asset.objects.count(), 1)
+
+        delete_asset = reverse("moneypro_equipment:asset_delete", args=[asset_id])
+        self.assertRedirects(self.client.post(delete_asset), reverse("moneypro_equipment:asset_list"))
+        replay = self.client.post(create_url, data, follow=True)
+        self.assertRedirects(replay, detail)
+        self.assertContains(replay, "It no longer has linked equipment.")
+        self.assertFalse(Asset.objects.exists())
+        self.assertEqual(Transaction.objects.count(), 1)
+
+        delete_entry = reverse("ledger:transaction_delete", args=[entry.pk])
+        self.assertRedirects(self.client.post(delete_entry), reverse("ledger:transaction_list"))
+        replay = self.client.post(create_url, data, follow=True)
+        self.assertRedirects(replay, reverse("ledger:transaction_list"))
+        self.assertContains(replay, "Its original transaction is no longer available.")
+        self.assertIsNone(EquipmentPurchaseSubmission.objects.get().transaction_id)
+        self.assertFalse(Asset.objects.exists())
+        self.assertFalse(Transaction.objects.exists())
+
+    def test_legacy_purchase_token_cannot_be_replayed(self):
+        data = self.purchase_data(purchase_token=signing.dumps(
+            {"uid": "a75bc344-269e-4510-a463-09c54b204b38", "business": self.business.pk, "user": self.user.pk},
+            salt="ledger.equipment-purchase",
+        ))
+        response = self.client.post(reverse("ledger:transaction_create"), data)
+        self.assertContains(response, "This purchase form expired.")
+        self.assertFalse(Transaction.objects.exists())
+        self.assertFalse(Asset.objects.exists())
+
+    def test_submission_marker_failure_rolls_back_purchase(self):
+        data = self.purchase_data()
+        with patch("ledger.services.EquipmentPurchaseSubmission.objects.create", side_effect=IntegrityError):
+            response = self.client.post(reverse("ledger:transaction_create"), data)
+        self.assertContains(response, "The purchase could not be saved.")
+        self.assertFalse(Transaction.objects.exists())
+        self.assertFalse(Asset.objects.exists())
+        self.assertFalse(EquipmentPurchaseSubmission.objects.exists())
+
+    def test_submission_uuid_remains_unique_after_transaction_deletion(self):
+        self.client.post(reverse("ledger:transaction_create"), self.purchase_data())
+        submission = EquipmentPurchaseSubmission.objects.get()
+        submission.transaction.delete()
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            EquipmentPurchaseSubmission.objects.create(id=submission.pk, business=self.business)
+
+    def test_identical_separate_purchases_have_separate_tokens(self):
+        url = reverse("ledger:transaction_create")
+        for _ in range(2):
+            self.assertRedirects(self.client.post(url, self.purchase_data()), reverse("ledger:transaction_list"))
+        self.assertEqual(Transaction.objects.count(), 2)
+        self.assertEqual(Asset.objects.count(), 2)
+
+    def test_editing_acquisition_rejects_stale_post_and_preserves_recorded_price(self):
+        self.client.post(reverse("ledger:transaction_create"), self.purchase_data())
+        entry = Transaction.objects.get()
+        url = reverse("ledger:transaction_update", args=[entry.pk])
+        data = self.transaction_data(
+            self.office, asset=entry.asset_id, revision=entry.updated_at.isoformat(),
+            asset_transaction_purpose=Purpose.ACQUISITION, amount="30", is_refund="on", date="2026-08-28",
+        )
+        self.assertRedirects(self.client.post(url, data), reverse("ledger:transaction_list"))
+        stale = self.client.post(url, {**data, "amount": "35"})
+        self.assertContains(stale, "changed while you were editing")
+        entry.refresh_from_db()
+        self.assertEqual((entry.amount, entry.effective_amount), (Decimal("30"), Decimal("-30")))
+        self.assertEqual(entry.date, date(2026, 8, 28))
+        self.assertEqual(entry.asset.purchase_price, Decimal("49.95"))
+        self.assertEqual(entry.asset.purchase_date, date(2026, 8, 27))
+        self.assertEqual(Asset.objects.count(), 1)
 
     def make_asset(self, *, active=True, foreign=False):
         return Asset.objects.create(
@@ -248,7 +371,7 @@ class TransactionAssetCreationTests(TestCase):
         self.assertEqual(existing.context["form"]["asset"].value(), asset.pk)
         self.assertContains(existing, "accordion-collapse collapse show")
         self.assertRedirects(
-            self.client.post(edit_url, self.transaction_data(self.office, asset=asset.pk)),
+            self.client.post(edit_url, self.transaction_data(self.office, asset=asset.pk, revision=transaction.updated_at.isoformat())),
             reverse("ledger:transaction_list"),
         )
         transaction.refresh_from_db()
@@ -272,10 +395,8 @@ class TransactionAssetCreationTests(TestCase):
 
     def test_existing_equipment_and_new_equipment_are_mutually_exclusive(self):
         asset = self.make_asset()
-        response = self.client.post(reverse("ledger:transaction_create"), self.transaction_data(
-            self.office, asset=asset.pk, create_equipment_asset="on", equipment_asset_type=self.asset_type.pk,
-        ))
-        self.assertIn("create_equipment_asset", response.context["form"].errors)
+        response = self.client.post(reverse("ledger:transaction_create"), self.purchase_data(self.office, asset=asset.pk))
+        self.assertIn("equipment_mode", response.context["form"].errors)
         self.assertFalse(Transaction.objects.exists())
         self.assertEqual(Asset.objects.count(), 1)
 
@@ -318,18 +439,19 @@ class TransactionAssetCreationTests(TestCase):
         self.assertEqual(entry.asset_transaction_purpose, Purpose.UNCLASSIFIED)
         update = reverse("ledger:transaction_update", args=[entry.pk])
         self.assertContains(self.client.get(update), "Equipment transaction purpose")
-        data = self.transaction_data(self.office, asset=asset.pk, asset_transaction_purpose=Purpose.REPAIR)
+        data = self.transaction_data(self.office, asset=asset.pk, asset_transaction_purpose=Purpose.REPAIR,
+                                     revision=entry.updated_at.isoformat())
         self.assertRedirects(self.client.post(update, data), reverse("ledger:transaction_list"))
         entry.refresh_from_db()
         self.assertEqual(entry.asset_transaction_purpose, Purpose.REPAIR)
         self.assertContains(self.client.get(reverse("ledger:transaction_detail", args=[entry.pk])), "Repair")
         category = Category.objects.create(business=self.business, name="Maintenance costs", category_type="expense")
         changed = SubCategory.objects.create(business=self.business, category=category, name="Other costs")
-        self.assertRedirects(self.client.post(update, {**data, "subcategory": changed.pk}), reverse("ledger:transaction_list"))
+        self.assertRedirects(self.client.post(update, {**data, "subcategory": changed.pk, "revision": entry.updated_at.isoformat()}), reverse("ledger:transaction_list"))
         entry.refresh_from_db()
         self.assertEqual(entry.category, category)
         self.assertEqual(entry.asset_transaction_purpose, Purpose.REPAIR)
-        self.assertRedirects(self.client.post(update, {**data, "asset": ""}), reverse("ledger:transaction_list"))
+        self.assertRedirects(self.client.post(update, {**data, "asset": "", "equipment_mode": "none", "revision": entry.updated_at.isoformat()}), reverse("ledger:transaction_list"))
         entry.refresh_from_db()
         self.assertIsNone(entry.asset_id)
         self.assertEqual(entry.asset_transaction_purpose, "")
@@ -375,18 +497,23 @@ class TransactionAssetCreationTests(TestCase):
     def test_purchase_creation_rejects_refund_and_income(self):
         income = Category.objects.create(business=self.business, name="Revenue", category_type="income")
         deposit = SubCategory.objects.create(business=self.business, category=income, name="Sale", account_type="income")
-        for subcategory, refund in ((self.office, "on"), (deposit, "")):
-            response = self.client.post(reverse("ledger:transaction_create"), self.transaction_data(
-                subcategory, create_equipment_asset="on", equipment_asset_type=self.asset_type.pk, is_refund=refund,
+        journal = SubCategory.objects.create(
+            business=self.business, category=self.category, name="Transfer", account_type="journal",
+        )
+        for subcategory, refund, amount in (
+            (self.office, "on", "50"), (deposit, "", "50"), (journal, "", "50"), (self.office, "", "0"),
+        ):
+            response = self.client.post(reverse("ledger:transaction_create"), self.purchase_data(
+                subcategory, is_refund=refund, amount=amount,
             ))
-            self.assertIn("create_equipment_asset", response.context["form"].errors)
+            self.assertIn("equipment_mode", response.context["form"].errors)
         self.assertFalse(Asset.objects.exists())
         self.assertFalse(Transaction.objects.exists())
 
 
 class EquipmentPurposeMigrationTests(TransactionTestCase):
     previous = ("ledger", "0006_alter_job_options")
-    current = ("ledger", "0008_equipment_purpose_constraints")
+    current = ("ledger", "0009_equipment_purchase_submission")
 
     def test_backfill_retains_associations_without_inferring_purpose(self):
         self.addCleanup(lambda: MigrationExecutor(connection).migrate([self.current]))
@@ -418,6 +545,7 @@ class EquipmentPurposeMigrationTests(TransactionTestCase):
             ids[name] = linked.pk, unlinked.pk
 
         after = MigrationExecutor(connection).migrate([self.current]).apps
+        self.assertFalse(after.get_model("ledger", "EquipmentPurchaseSubmission").objects.exists())
         for name, (linked_pk, unlinked_pk) in ids.items():
             model = after.get_model("ledger", name)
             linked = model.objects.get(pk=linked_pk)
@@ -429,3 +557,178 @@ class EquipmentPurposeMigrationTests(TransactionTestCase):
             self.assertTrue(linked.is_refund)
             self.assertIsNone(unlinked.asset_id)
             self.assertEqual(unlinked.asset_transaction_purpose, "")
+
+
+@skipUnless(connection.vendor == "postgresql", "Requires PostgreSQL row locking")
+class PurchaseConcurrencyTests(TransactionTestCase):
+    def setUp(self):
+        self.business = Business.objects.create(name="Concurrent Purchases")
+        user = get_user_model().objects.create_user("purchase-test")
+        BusinessMembership.objects.create(business=self.business, user=user, role=BusinessMembership.Role.OWNER)
+        CompanyProfile.objects.create(business=self.business, created_by=user, company_name="Concurrent Purchases")
+        category = Category.objects.create(business=self.business, name="Equipment", category_type="expense")
+        self.subcategory = SubCategory.objects.create(
+            business=self.business, category=category, name="Purchases", account_type="asset",
+        )
+        self.asset_type = AssetType.objects.create(business=self.business, name="Camera")
+        self.clients = [Client(), Client()]
+        for client in self.clients:
+            client.force_login(user)
+
+    def asset(self, name):
+        return Asset.objects.create(
+            business=self.business, asset_type=self.asset_type, name=name, purchase_date=date(2026, 8, 27),
+        )
+
+    def posting(self):
+        return Transaction.objects.create(
+            business=self.business, subcategory=self.subcategory, description="Purchase", amount=Decimal("49.95"),
+        )
+
+    def link_request(self, entry, asset):
+        return reverse("moneypro_equipment:link_purchase", args=[asset.pk]), {
+            "purchase": entry.pk, "revision": entry.updated_at.isoformat(),
+        }
+
+    def edit_request(self, entry, asset, amount):
+        return reverse("ledger:transaction_update", args=[entry.pk]), {
+            "equipment_mode": "existing", "asset": asset.pk,
+            "asset_transaction_purpose": Purpose.ACQUISITION, "revision": entry.updated_at.isoformat(),
+            "date": "2026-08-27", "amount": amount, "subcategory": self.subcategory.pk, "description": "Purchase",
+        }
+
+    @staticmethod
+    def post(client, path, payload):
+        close_old_connections()
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute("SET lock_timeout = '5s'")
+            return client.post(path, payload).status_code
+        finally:
+            connection.close()
+
+    def parallel_posts(self, *requests):
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            results = [
+                executor.submit(self.post, client, path, payload)
+                for client, (path, payload) in zip(self.clients, requests, strict=True)
+            ]
+            return [result.result(timeout=15) for result in results]
+
+    def competing_writes(self, first, second):
+        ready = Barrier(2)
+
+        def lock_at_same_time(business):
+            ready.wait(timeout=10)
+            return lock_equipment_business(business)
+
+        with (
+            patch("assets.views.lock_equipment_business", side_effect=lock_at_same_time),
+            patch("ledger.views.lock_equipment_business", side_effect=lock_at_same_time),
+        ):
+            return self.parallel_posts(first, second)
+
+    def test_concurrent_purchase_retry(self):
+        self.subcategory.requires_asset = True
+        self.subcategory.save()
+        url = reverse("ledger:transaction_create")
+        token = self.clients[0].get(url).context["form"]["purchase_token"].value()
+        data = {
+            "date": "2026-08-27", "amount": "49.95", "subcategory": self.subcategory.pk,
+            "description": "Camera purchase", "equipment_mode": "new", "purchase_token": token,
+            "purchase-name": "Camera", "purchase-asset_type": self.asset_type.pk,
+            "purchase-serial_number": "SERIAL-5",
+        }
+        ready = Barrier(2)
+
+        def save_at_same_time(**kwargs):
+            ready.wait(timeout=10)
+            return save_transaction_with_optional_asset(**kwargs)
+
+        with patch("ledger.views.save_transaction_with_optional_asset", side_effect=save_at_same_time):
+            self.assertEqual(self.parallel_posts((url, data), (url, data)), [302, 302])
+        self.assertEqual(Asset.objects.count(), 1)
+        self.assertEqual(Transaction.objects.count(), 1)
+        purchase = Transaction.objects.get()
+        self.assertEqual(purchase.asset_transaction_purpose, Purpose.ACQUISITION)
+        self.assertEqual(EquipmentPurchaseSubmission.objects.get().transaction, purchase)
+
+    def test_concurrent_acquisition_edits_reject_one_stale_revision(self):
+        purchase = self.posting()
+        asset = self.asset("Camera")
+        asset.purchase_price = Decimal("49.95")
+        asset.save()
+        purchase.asset = asset
+        purchase.asset_transaction_purpose = Purpose.ACQUISITION
+        purchase.save()
+        results = self.competing_writes(
+            self.edit_request(purchase, asset, "40"), self.edit_request(purchase, asset, "60"),
+        )
+        self.assertCountEqual(results, [200, 302])
+        purchase.refresh_from_db()
+        asset.refresh_from_db()
+        self.assertEqual(purchase.amount, Decimal("40" if results[0] == 302 else "60"))
+        self.assertEqual(asset.purchase_price, Decimal("49.95"))
+        self.assertEqual(purchase.asset_id, asset.pk)
+
+    def test_historical_link_versus_transaction_edit(self):
+        purchase = self.posting()
+        link_asset = self.asset("Link candidate")
+        edit_asset = self.asset("Edit candidate")
+        results = self.competing_writes(
+            self.link_request(purchase, link_asset), self.edit_request(purchase, edit_asset, "60"),
+        )
+        self.assertIn(results, ([302, 200], [404, 302]))
+        purchase.refresh_from_db()
+        self.assertEqual(Transaction.objects.count(), 1)
+        self.assertEqual(purchase.asset_transaction_purpose, Purpose.ACQUISITION)
+        if results[0] == 302:
+            self.assertEqual((purchase.asset, purchase.amount), (link_asset, Decimal("49.95")))
+        else:
+            self.assertEqual((purchase.asset, purchase.amount), (edit_asset, Decimal("60")))
+
+    def test_concurrent_historical_links_cannot_reassign_purchase(self):
+        purchase = self.posting()
+        candidates = (self.asset("Camera one"), self.asset("Camera two"))
+        results = self.competing_writes(*(self.link_request(purchase, asset) for asset in candidates))
+        self.assertCountEqual(results, [302, 404])
+        purchase.refresh_from_db()
+        self.assertEqual((purchase.asset, purchase.asset_transaction_purpose),
+                         (candidates[results.index(302)], Purpose.ACQUISITION))
+        self.assertEqual(Transaction.objects.count(), 1)
+
+    def test_equipment_reassignment_versus_destination_deletion(self):
+        purchase = self.posting()
+        original = self.asset("Original camera")
+        destination = self.asset("Replacement camera")
+        purchase.asset = original
+        purchase.asset_transaction_purpose = Purpose.ACQUISITION
+        purchase.save()
+        deletion = (reverse("moneypro_equipment:asset_delete", args=[destination.pk]), {})
+        results = self.competing_writes(self.edit_request(purchase, destination, "49.95"), deletion)
+        purchase.refresh_from_db()
+        self.assertEqual(results[1], 302)
+        if results[0] == 302:
+            self.assertEqual(purchase.asset, destination)
+            self.assertTrue(Asset.objects.filter(pk=destination.pk).exists())
+        else:
+            self.assertEqual(results[0], 200)
+            self.assertEqual(purchase.asset, original)
+            self.assertFalse(Asset.objects.filter(pk=destination.pk).exists())
+        self.assertEqual(Transaction.objects.count(), 1)
+
+    def test_transaction_unlink_versus_equipment_deletion(self):
+        purchase = self.posting()
+        asset = self.asset("Camera")
+        purchase.asset = asset
+        purchase.asset_transaction_purpose = Purpose.ACQUISITION
+        purchase.save()
+        edit_url, data = self.edit_request(purchase, asset, "49.95")
+        del data["asset"], data["asset_transaction_purpose"]
+        unlink = (edit_url, {**data, "equipment_mode": "none"})
+        deletion = (reverse("moneypro_equipment:asset_delete", args=[asset.pk]), {})
+        self.assertEqual(self.competing_writes(unlink, deletion), [302, 302])
+        purchase.refresh_from_db()
+        self.assertIsNone(purchase.asset_id)
+        self.assertEqual(purchase.asset_transaction_purpose, "")
+        self.assertEqual(Transaction.objects.count(), 1)

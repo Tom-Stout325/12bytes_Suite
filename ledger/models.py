@@ -11,7 +11,7 @@ from django.utils.text import slugify
 
 from core.models import Business, BusinessOwnedModelMixin
 from assets.models import Asset
-from ledger.equipment import AssetTransactionPurpose, RECURRING_PURPOSES, validate_asset_purpose
+from ledger.equipment import AssetTransactionPurpose, RECURRING_PURPOSES, posting_from_subcategory, validate_asset_purpose
 from vehicles.models import Vehicle
 from django.db import transaction
 from django.db.models import Max
@@ -462,12 +462,7 @@ class Transaction(BusinessOwnedModelMixin):
         if self.asset_id and self.business_id and self.asset.business_id != self.business_id:
             raise ValidationError({"asset": "Select equipment for this business."})
 
-        posting = self.trans_type
-        if self.subcategory_id:
-            subcategory = self.subcategory
-            posting = (subcategory.account_type or "expense").lower()
-            if subcategory.effective_schedule_c_line() == Category.ScheduleCLine.RETURNS_ALLOWANCES:
-                posting = "income"
+        posting = posting_from_subcategory(self.subcategory) if self.subcategory_id else self.trans_type
         validate_asset_purpose(
             has_asset=bool(self.asset_id), purpose=self.asset_transaction_purpose,
             posting=posting,
@@ -502,6 +497,8 @@ class Transaction(BusinessOwnedModelMixin):
         # -------------------------
         if self.amount is not None and self.amount < 0:
             raise ValidationError({"amount": "Amount must be positive."})
+        if self.asset_transaction_purpose == AssetTransactionPurpose.ACQUISITION and self.amount == 0:
+            raise ValidationError({"amount": "Enter a positive amount for an equipment acquisition."})
 
         if not self.subcategory_id:
             return
@@ -536,7 +533,7 @@ class Transaction(BusinessOwnedModelMixin):
 
         # asset rule (for depreciation / 179 / capitalizable items)
         if sc.requires_asset and not self.asset_id:
-            raise ValidationError({"asset": "Select an asset."})
+            raise ValidationError({"asset": ValidationError("Select an asset.", code="equipment_required")})
 
         role = (sc.contact_role or "any").lower()
         if self.contact_id and role != "any":
@@ -578,13 +575,11 @@ class Transaction(BusinessOwnedModelMixin):
             sc = self.subcategory
             self.category = sc.category
 
-            # Drive posting type from the subcategory's accounting nature
-            self.trans_type = (sc.account_type or Transaction.TransactionType.EXPENSE).lower()
+            self.trans_type = posting_from_subcategory(sc)
 
             # Auto-mark returns & allowances as refunds (keeps reporting clean)
             if sc.effective_schedule_c_line() == Category.ScheduleCLine.RETURNS_ALLOWANCES:
                 self.is_refund = True
-                self.trans_type = Transaction.TransactionType.INCOME
 
         self.full_clean()
         return super().save(*args, **kwargs)
@@ -674,6 +669,15 @@ class Transaction(BusinessOwnedModelMixin):
 
 
 
+
+
+class EquipmentPurchaseSubmission(BusinessOwnedModelMixin):
+    """A completed purchase token, retained independently of equipment or ledger deletion."""
+
+    id = models.UUIDField(primary_key=True, editable=False)
+    transaction = models.OneToOneField(
+        Transaction, on_delete=models.SET_NULL, null=True, blank=True, related_name="+",
+    )
 
 
 class Contact(BusinessOwnedModelMixin):

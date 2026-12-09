@@ -3,7 +3,7 @@
   {{ form.asset_transaction_purpose|as_crispy_field }}
   <p class="small text-muted mb-0">
     Operating Expense covers routine costs, Maintenance covers servicing, and Repair covers restoring function.
-    {% if form.create_equipment_asset %}Use Acquisition for a purchase, Capital Improvement for an upgrade, or Disposal for proceeds.{% endif %}
+    {% if form.equipment_mode %}Use Acquisition for a purchase, Capital Improvement for an upgrade, or Disposal for proceeds.{% endif %}
     Use Unclassified if the purpose is unknown. This choice is for equipment reporting.
   </p>
 </div>

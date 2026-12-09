@@ -68,7 +68,8 @@ class AssetForm(forms.ModelForm):
 
         if general_equipment:
             for field in ("name", "manufacturer", "model"):
-                self.fields[field].widget.attrs.pop("placeholder", None)
+                if field in self.fields:
+                    self.fields[field].widget.attrs.pop("placeholder", None)
 
         if business is not None:
             self.instance.business = business
@@ -81,9 +82,51 @@ class AssetForm(forms.ModelForm):
         else:
             self.fields["asset_type"].queryset = AssetType.objects.none()
 
-        self.fields["placed_in_service_date"].required = False
-        self.fields["section_179_amount"].required = False
-        self.fields["receipt"].required = False
-        self.fields["disposed_date"].required = False
-        self.fields["disposal_price"].required = False
-        self.fields["notes"].required = False
+        for field in ("placed_in_service_date", "section_179_amount", "receipt", "disposed_date", "disposal_price", "notes"):
+            if field in self.fields:
+                self.fields[field].required = False
+
+
+class PurchaseEquipmentForm(AssetForm):
+    class Meta(AssetForm.Meta):
+        fields = ["name", "asset_type", "manufacturer", "model", "serial_number", "is_flightplan_equipment"]
+
+
+class AcquisitionSearchForm(forms.Form):
+    start = forms.DateField(label="From date", required=False, widget=forms.DateInput(attrs={"type": "date"}))
+    end = forms.DateField(label="Through date", required=False, widget=forms.DateInput(attrs={"type": "date"}))
+    query = forms.CharField(label="Description or vendor", max_length=255, required=False)
+    amount = forms.DecimalField(required=False, min_value=0, max_digits=12, decimal_places=2)
+
+    def __init__(self, *args, business, **kwargs):
+        from ledger.models import Category, SubCategory
+
+        super().__init__(*args, **kwargs)
+        self.fields["category"] = forms.ModelChoiceField(
+            queryset=Category.objects.filter(business=business), required=False,
+        )
+        self.fields["subcategory"] = forms.ModelChoiceField(
+            queryset=SubCategory.objects.filter(business=business), required=False,
+        )
+        for field in self.fields.values():
+            field.widget.attrs["class"] = "form-select" if isinstance(field.widget, forms.Select) else "form-control"
+
+    def clean(self):
+        cleaned = super().clean()
+        start, end = cleaned.get("start"), cleaned.get("end")
+        if start and end and start > end:
+            self.add_error("end", "Choose an end date on or after the start date.")
+        return cleaned
+
+    def filter_purchases(self, queryset):
+        from django.db.models import Q
+
+        for field, lookup in (
+            ("start", "date__gte"), ("end", "date__lte"), ("amount", "amount"),
+            ("category", "category"), ("subcategory", "subcategory"),
+        ):
+            if self.cleaned_data.get(field) is not None:
+                queryset = queryset.filter(**{lookup: self.cleaned_data[field]})
+        if query := self.cleaned_data.get("query"):
+            queryset = queryset.filter(Q(description__icontains=query) | Q(contact__display_name__icontains=query))
+        return queryset

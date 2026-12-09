@@ -71,12 +71,45 @@
       </div>
     {% endif %}
 
+    <section class="card card-body mb-3" aria-labelledby="acquisition-reconciliation">
+      <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+        <h2 id="acquisition-reconciliation" class="h6 mb-0">Acquisition reconciliation</h2>
+        <a class="btn btn-outline-secondary btn-sm" href="{% url 'moneypro_equipment:link_purchase' asset.pk %}">Link Existing Purchase</a>
+      </div>
+      <p class="fw-semibold">{{ reconciliation.status }}</p>
+      <dl class="row g-2 mb-0">
+        <dt class="col-8">Original recorded purchase price</dt>
+        <dd class="col-4 text-end mb-0">{{ asset.purchase_price|money }}</dd>
+        <dt class="col-8">Net linked acquisition amount</dt>
+        <dd class="col-4 text-end mb-0">{{ asset.linked_acquisitions|money }}</dd>
+        {% if asset.acquisition_count %}
+          <dt class="col-8">Difference from original purchase price</dt>
+          <dd class="col-4 text-end mb-0">{{ reconciliation.difference|money }}</dd>
+        {% endif %}
+      </dl>
+      {% if asset.acquisition_count %}
+        <ul class="list-group list-group-flush mt-2">
+          {% for purchase in acquisition_transactions %}
+            <li class="list-group-item px-0 d-flex flex-wrap align-items-center justify-content-between gap-2">
+              <span><a href="{% url 'ledger:transaction_detail' purchase.pk %}">{{ purchase.description }}</a> <span class="small text-muted">{{ purchase.date|date:"M j, Y" }}</span></span>
+              <span>{{ purchase.effective_amount|money }}</span>
+            </li>
+          {% endfor %}
+        </ul>
+        {% if acquisition_transactions.has_other_pages %}
+          <nav class="d-flex gap-3 mt-2" aria-label="Acquisition transaction pages">
+            {% if acquisition_transactions.has_previous %}<a href="{% querystring acquisition_page=acquisition_transactions.previous_page_number %}">Previous</a>{% endif %}
+            {% if acquisition_transactions.has_next %}<a href="{% querystring acquisition_page=acquisition_transactions.next_page_number %}">Next</a>{% endif %}
+          </nav>
+        {% endif %}
+      {% else %}
+        <p class="small text-muted mb-0 mt-2">Previously owned equipment can be registered without a ledger purchase.</p>
+      {% endif %}
+    </section>
+
+    {% if asset.year_improvements or asset.lifetime_improvements or asset.disposed_date or asset.disposal_price != None or asset.disposal_count %}
     <dl class="card card-body mb-3">
       <div class="row g-2">
-        <dt class="col-8">Recorded Acquisition Transactions</dt><dd class="col-4 text-end mb-0">{{ asset.linked_acquisitions|money }}</dd>
-        {% if acquisition_difference %}
-          <dt class="col-8">Difference from original purchase price</dt><dd class="col-4 text-end mb-0">{{ acquisition_difference|money }}</dd>
-        {% endif %}
         {% if asset.year_improvements %}
           <dt class="col-8">{{ year|stringformat:"d" }} capital improvements</dt><dd class="col-4 text-end mb-0">{{ asset.year_improvements|money }}</dd>
         {% endif %}
@@ -89,6 +122,7 @@
         {% endif %}
       </div>
     </dl>
+    {% endif %}
     {% include "assets/assets/_moneypro_operating_breakdown.html" %}
     <section class="card card-body">
       <h2 class="h6">Equipment details</h2>

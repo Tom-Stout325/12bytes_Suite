@@ -3,6 +3,8 @@ from __future__ import annotations
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.contrib.auth.decorators import login_required
 from django.contrib import messages
+from django.core.exceptions import ValidationError
+from django.db import IntegrityError
 from django.db import transaction as db_transaction
 from django.db.models import Q
 from django.http import JsonResponse
@@ -29,7 +31,7 @@ from .forms import (
 
 from assets.models import Asset
 
-from .equipment import AssetTransactionPurpose
+from .equipment import AssetTransactionPurpose, lock_equipment_business
 
 from .models import (
     Contact,
@@ -40,7 +42,7 @@ from .models import (
     Category,
     Job,
 )
-from .services import save_transaction_with_optional_asset
+from .services import PurchaseAlreadySaved, completed_equipment_purchase, save_transaction_with_optional_asset
 
 
 class TransactionListView(LoginRequiredMixin, ListView):
@@ -122,6 +124,7 @@ class TransactionCreateView(LoginRequiredMixin, CreateView):
     def get_form_kwargs(self):
         kwargs = super().get_form_kwargs()
         kwargs["business"] = self.request.business
+        kwargs["user"] = self.request.user
         return kwargs
 
     def get_initial(self):
@@ -147,8 +150,48 @@ class TransactionCreateView(LoginRequiredMixin, CreateView):
             )
         return ctx
 
+    def purchase_replay(self):
+        if self.request.POST.get("equipment_mode") != "new":
+            return None
+        uid = self.form_class.purchase_uuid(
+            self.request.POST.get("purchase_token", ""), business=self.request.business, user=self.request.user,
+        )
+        if uid:
+            return completed_equipment_purchase(business=self.request.business, submission_id=uid)
+        return None
+
+    def purchase_redirect(self, submission):
+        original = submission.transaction
+        if original is not None and original.business_id == self.request.business.pk:
+            if original.asset_id is None:
+                messages.info(self.request, "This purchase was already saved. It no longer has linked equipment.")
+            else:
+                messages.info(self.request, "This purchase was already saved.")
+            return redirect("ledger:transaction_detail", pk=original.pk)
+        messages.info(self.request, "This purchase was already saved. Its original transaction is no longer available.")
+        return redirect("ledger:transaction_list")
+
+    def post(self, request, *args, **kwargs):
+        if submission := self.purchase_replay():
+            return self.purchase_redirect(submission)
+        return super().post(request, *args, **kwargs)
+
+    def form_invalid(self, form):
+        if submission := self.purchase_replay():
+            return self.purchase_redirect(submission)
+        return super().form_invalid(form)
+
     def form_valid(self, form):
-        self.object = save_transaction_with_optional_asset(form=form, business=self.request.business)
+        try:
+            self.object = save_transaction_with_optional_asset(form=form, business=self.request.business)
+        except PurchaseAlreadySaved as replay:
+            return self.purchase_redirect(replay.submission)
+        except ValidationError as error:
+            form.add_error(None, ValidationError(error.messages))
+            return self.form_invalid(form)
+        except IntegrityError:
+            form.add_error(None, "The purchase could not be saved. Review the equipment details and try again.")
+            return self.form_invalid(form)
         if getattr(self, "preselected_asset", None) and self.object.asset_id == self.preselected_asset.pk:
             return redirect(
                 reverse(
@@ -165,12 +208,19 @@ class TransactionUpdateView(LoginRequiredMixin, UpdateView):
     template_name = "ledger/transactions/transaction_form.html"
     success_url = reverse_lazy("ledger:transaction_list")
 
+    @db_transaction.atomic
+    def post(self, request, *args, **kwargs):
+        lock_equipment_business(request.business)
+        return super().post(request, *args, **kwargs)
+
     def get_queryset(self):
-        return Transaction.objects.filter(business=self.request.business)
+        transactions = Transaction.objects.filter(business=self.request.business)
+        return transactions.select_for_update() if self.request.method in {"POST", "PUT"} else transactions
 
     def get_form_kwargs(self):
         kwargs = super().get_form_kwargs()
         kwargs["business"] = self.request.business
+        kwargs["user"] = self.request.user
         return kwargs
 
     def form_valid(self, form):
@@ -195,10 +245,19 @@ class TransactionDeleteView(LoginRequiredMixin, DeleteView):
     template_name = "ledger/transactions/transaction_confirm_delete.html"
     success_url = reverse_lazy("ledger:transaction_list")
 
+    @db_transaction.atomic
+    def post(self, request, *args, **kwargs):
+        lock_equipment_business(request.business)
+        return super().post(request, *args, **kwargs)
+
+    @db_transaction.atomic
+    def delete(self, request, *args, **kwargs):
+        lock_equipment_business(request.business)
+        return super().delete(request, *args, **kwargs)
+
     def get_queryset(self):
-        return Transaction.objects.filter(business=self.request.business)
-
-
+        transactions = Transaction.objects.filter(business=self.request.business)
+        return transactions.select_for_update() if self.request.method in {"POST", "DELETE"} else transactions
 
 
 class RecurringExpenseListView(LoginRequiredMixin, ListView):

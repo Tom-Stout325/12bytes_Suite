@@ -4,12 +4,15 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from assets.models import Asset
-from ledger.equipment import AssetTransactionPurpose
+from ledger.equipment import (
+    AssetTransactionPurpose, lock_equipment_business, posting_from_subcategory, purchase_eligible,
+)
 
+from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.utils.text import slugify
 
-from .models import Category, SubCategory
+from .models import Category, EquipmentPurchaseSubmission, SubCategory
 
 
 def _field_max_length(model, field_name: str, fallback: int) -> int:
@@ -335,27 +338,64 @@ def seed_schedule_c_defaults(business) -> None:
         SubCategory.objects.bulk_create(to_create)
 
 
+class PurchaseAlreadySaved(Exception):
+    def __init__(self, submission):
+        self.submission = submission
+        super().__init__("This equipment purchase has already been saved.")
+
+
+def completed_equipment_purchase(*, business, submission_id):
+    return EquipmentPurchaseSubmission.objects.filter(
+        business=business, pk=submission_id,
+    ).select_related("transaction").first()
+
+
 @transaction.atomic
 def save_transaction_with_optional_asset(*, form, business):
-    """Save a transaction and its explicitly requested equipment record as one unit."""
+    """Persist the purchase, ledger entry, and submission marker together."""
     ledger_transaction = form.save(commit=False)
     ledger_transaction.business = business
+    create_equipment = form.cleaned_data["equipment_mode"] == "new"
+    if not ledger_transaction.pk and (create_equipment or ledger_transaction.asset_id):
+        lock_equipment_business(business)
 
-    if form.cleaned_data.get("create_equipment_asset") and not ledger_transaction.asset_id:
-        asset = Asset(
-            business=business,
-            asset_type=form.cleaned_data["equipment_asset_type"],
-            name=(ledger_transaction.description or "Asset")[:255],
-            purchase_date=ledger_transaction.date,
-            placed_in_service_date=ledger_transaction.date,
-            purchase_price=ledger_transaction.amount,
-        )
+    if create_equipment:
+        if ledger_transaction.pk or ledger_transaction.asset_id or not form.purchase_id:
+            raise ValidationError("Create equipment from a new, unlinked purchase.")
+        if submission := completed_equipment_purchase(business=business, submission_id=form.purchase_id):
+            raise PurchaseAlreadySaved(submission)
+
+        subcategory = SubCategory.objects.select_for_update().filter(
+            pk=ledger_transaction.subcategory_id, business=business, is_active=True,
+        ).first()
+        if subcategory is None or not purchase_eligible(
+            posting=posting_from_subcategory(subcategory),
+            amount=ledger_transaction.amount, is_refund=ledger_transaction.is_refund,
+        ):
+            raise ValidationError("This transaction is no longer eligible to create equipment.")
+        ledger_transaction.subcategory = subcategory
+        asset = form.purchase_equipment.save(commit=False)
+        asset.purchase_date = ledger_transaction.date
+        asset.placed_in_service_date = ledger_transaction.date
+        asset.purchase_price = ledger_transaction.amount
         asset.full_clean()
         asset.save()
         ledger_transaction.asset = asset
         ledger_transaction.asset_transaction_purpose = AssetTransactionPurpose.ACQUISITION
+    elif not ledger_transaction.pk and ledger_transaction.asset_id:
+        # The choice was validated before taking the business lock. Recheck it
+        # before posting in case an archive or deletion won the race.
+        asset = Asset.objects.filter(
+            pk=ledger_transaction.asset_id, business=business, is_active=True,
+        ).first()
+        if asset is None:
+            raise ValidationError("The selected equipment is no longer active or available.")
+        ledger_transaction.asset = asset
 
     ledger_transaction.save()
-
+    if create_equipment:
+        EquipmentPurchaseSubmission.objects.create(
+            id=form.purchase_id, business=business, transaction=ledger_transaction,
+        )
     form.save_m2m()
     return ledger_transaction

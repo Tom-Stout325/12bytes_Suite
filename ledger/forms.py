@@ -1,7 +1,10 @@
 # ledger/forms.py
 from __future__ import annotations
 
+from uuid import UUID, uuid4
+
 from django import forms
+from django.core import signing
 from django.core.exceptions import ValidationError
 from crispy_forms.helper import FormHelper
 from crispy_forms.layout import Div, Field, HTML, Layout
@@ -9,10 +12,14 @@ from django.db.models import Q
 from django.db.models.functions import Lower
 from django.utils import timezone
 
-from ledger.equipment import AssetTransactionPurpose, PURCHASE_POSTINGS
+from ledger.equipment import AssetTransactionPurpose, posting_from_subcategory, purchase_eligible
 from ledger.models import Category, Job, Contact, SubCategory, Transaction, Team, RecurringExpense
 from vehicles.models import Vehicle
-from assets.models import Asset, AssetType
+from assets.forms import PurchaseEquipmentForm
+from assets.models import Asset
+
+
+PURCHASE_TOKEN_SALT = "ledger.equipment-purchase.v2"
 
 
 def equipment_choices(business, current_asset_id):
@@ -29,6 +36,9 @@ class EquipmentPurposeFormMixin:
             purpose = cleaned["asset_transaction_purpose"]
             if not asset:
                 cleaned["asset_transaction_purpose"] = ""
+                # The hidden selector is disabled when unlinking. ModelForm
+                # otherwise retains the old value for an omitted defaulted field.
+                self.instance.asset_transaction_purpose = ""
             elif self.add_prefix("asset_transaction_purpose") not in self.data and asset.pk == self.instance.asset_id:
                 cleaned["asset_transaction_purpose"] = self.instance.asset_transaction_purpose
             elif not purpose:
@@ -37,9 +47,7 @@ class EquipmentPurposeFormMixin:
         subcategory = cleaned.get("subcategory")
         if subcategory:
             self.instance.category = subcategory.category
-            self.instance.trans_type = (subcategory.account_type or Transaction.TransactionType.EXPENSE).lower()
-            if subcategory.effective_schedule_c_line() == Category.ScheduleCLine.RETURNS_ALLOWANCES:
-                self.instance.trans_type = Transaction.TransactionType.INCOME
+            self.instance.trans_type = posting_from_subcategory(subcategory)
         return cleaned
 
 
@@ -51,19 +59,25 @@ class TransactionForm(EquipmentPurposeFormMixin, forms.ModelForm):
     - Uses explicit Transport + Vehicle fields (Vehicle appears only when relevant).
     """
 
-    create_equipment_asset = forms.BooleanField(
-        required=False,
-        initial=False,
-        label="Track as fixed asset",
-        help_text="Create an equipment record for this purchase. Leave off for accessories and ordinary expenses.",
-        widget=forms.CheckboxInput(attrs={"class": "form-check-input"}),
-    )
-    equipment_asset_type = forms.ModelChoiceField(
-        queryset=AssetType.objects.none(),
-        required=False,
-        label="Equipment type",
+    equipment_mode = forms.ChoiceField(
+        label="Equipment association",
+        choices=[("none", "No equipment association"), ("new", "Create new equipment from this purchase"),
+                 ("existing", "Associate with existing equipment")],
+        initial="none",
         widget=forms.Select(attrs={"class": "form-select"}),
     )
+    purchase_token = forms.CharField(required=False, widget=forms.HiddenInput)
+    revision = forms.CharField(required=False, widget=forms.HiddenInput)
+
+    @staticmethod
+    def purchase_uuid(token, *, business, user):
+        try:
+            payload = signing.loads(token, salt=PURCHASE_TOKEN_SALT, max_age=12 * 60 * 60)
+            if payload["business"] == business.pk and payload["user"] == user.pk:
+                return UUID(payload["uid"])
+        except (signing.BadSignature, KeyError, ValueError):
+            pass
+        return None
 
     class Meta:
         model = Transaction
@@ -87,8 +101,24 @@ class TransactionForm(EquipmentPurposeFormMixin, forms.ModelForm):
 
     def __init__(self, *args, **kwargs):
         self.business = kwargs.pop("business", None)
+        self.user = kwargs.pop("user", None)
         super().__init__(*args, **kwargs)
-        self.existing_asset_id = self.instance.asset_id if self.instance and self.instance.pk else None
+        if self.instance.pk:
+            self.fields["equipment_mode"].choices = [
+                choice for choice in self.fields["equipment_mode"].choices if choice[0] != "new"
+            ]
+            self.initial["revision"] = self.instance.updated_at.isoformat()
+        elif self.user and not self.is_bound:
+            self.initial["purchase_token"] = signing.dumps(
+                {"uid": str(uuid4()), "business": self.business.pk, "user": self.user.pk},
+                salt=PURCHASE_TOKEN_SALT,
+            )
+        if self.instance.asset_id or self.initial.get("asset"):
+            self.initial["equipment_mode"] = "existing"
+        self.purchase_equipment = PurchaseEquipmentForm(
+            data=self.data if self.is_bound else None, prefix="purchase",
+            business=self.business, general_equipment=True,
+        )
 
         if not self.business:
             raise ValueError("TransactionForm requires business=...")
@@ -140,10 +170,6 @@ class TransactionForm(EquipmentPurposeFormMixin, forms.ModelForm):
         self.fields["asset"].empty_label = "No equipment association"
         self.fields["asset_transaction_purpose"].widget.attrs["class"] = "form-select"
         self.fields["asset"].widget.attrs.setdefault("class", "form-select")
-        self.fields["equipment_asset_type"].queryset = AssetType.objects.filter(
-            business=self.business, is_active=True
-        ).order_by("sort_order", "name")
-
         # Receipt upload
         self.fields["receipt"].required = False
         self.fields["receipt"].label = "Receipt"
@@ -196,21 +222,29 @@ class TransactionForm(EquipmentPurposeFormMixin, forms.ModelForm):
     def clean(self):
         cleaned = super().clean()
 
-        if cleaned.get("create_equipment_asset"):
+        mode = cleaned.get("equipment_mode")
+        if self.instance.pk and cleaned.get("revision") != self.initial["revision"]:
+            raise ValidationError("This transaction changed while you were editing it. Reopen it and review your changes.")
+        if mode == "existing" and not cleaned.get("asset"):
+            self.add_error("asset", "Select existing equipment.")
+        if mode in {"none", "new"} and cleaned.get("asset"):
+            self.add_error("equipment_mode", "Choose only one equipment association.")
+
+        if mode == "new":
             subcategory = cleaned.get("subcategory")
-            if subcategory and (
-                subcategory.account_type not in PURCHASE_POSTINGS
-                or subcategory.effective_schedule_c_line() == Category.ScheduleCLine.RETURNS_ALLOWANCES
-                or cleaned.get("is_refund")
-            ):
-                self.add_error("create_equipment_asset", "Use a purchase posting without a refund to create equipment.")
-            if self.existing_asset_id or cleaned.get("asset"):
-                self.add_error(
-                    "create_equipment_asset",
-                    "Use the existing equipment association or clear it before creating new equipment.",
-                )
-            if not cleaned.get("equipment_asset_type"):
-                self.add_error("equipment_asset_type", "Select an equipment type for the new asset.")
+            eligible = bool(subcategory and purchase_eligible(
+                posting=posting_from_subcategory(subcategory),
+                amount=cleaned.get("amount"), is_refund=cleaned.get("is_refund"),
+            ))
+            self.purchase_id = self.purchase_uuid(
+                cleaned.get("purchase_token") or "", business=self.business, user=self.user,
+            ) if self.user else None
+            if not eligible:
+                self.add_error("equipment_mode", "Use a positive expense or asset purchase without a refund.")
+            if not self.purchase_id:
+                self.add_error("equipment_mode", "This purchase form expired. Open a new transaction and try again.")
+            if not self.purchase_equipment.is_valid():
+                self.add_error("equipment_mode", "Review the new equipment details below.")
 
         sc = cleaned.get("subcategory")
         transport = (cleaned.get("transport_type") or "").strip()
@@ -237,6 +271,19 @@ class TransactionForm(EquipmentPurposeFormMixin, forms.ModelForm):
             return cleaned
 
         raise ValidationError({"transport_type": "Invalid transport type."})
+    def _update_errors(self, errors):
+        # Defer only this specific error for a validated purchase form. The
+        # actual transaction save still validates with a persisted asset.
+        if self.cleaned_data.get("equipment_mode") == "new" and hasattr(errors, "error_dict"):
+            fields = dict(errors.error_dict)
+            fields["asset"] = [error for error in fields.get("asset", ()) if error.code != "equipment_required"]
+            if not fields["asset"]:
+                del fields["asset"]
+            if not fields:
+                return
+            errors = ValidationError(fields)
+        super()._update_errors(errors)
+
     def _next_invoice_number(self) -> str:
         """Best-effort next invoice number.
 

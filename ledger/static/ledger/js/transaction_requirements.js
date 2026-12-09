@@ -10,6 +10,28 @@
   const teamSel = document.getElementById("id_team");
   const jobSel = document.getElementById("id_job");
   const assetSel = document.getElementById("id_asset");
+  const equipmentMode = document.getElementById("id_equipment_mode");
+  function updateEquipmentMode() {
+    if (!equipmentMode) return;
+    for (const mode of ["existing", "new"]) {
+      const fields = document.getElementById(`${mode}-equipment-fields`);
+      if (!fields) continue;
+      fields.hidden = equipmentMode.value !== mode;
+      fields.querySelectorAll("input, select").forEach(field => { field.disabled = fields.hidden; });
+    }
+  }
+  equipmentMode?.addEventListener("change", updateEquipmentMode);
+  updateEquipmentMode();
+  for (const [sourceId, previewId] of [
+    ["id_date", "purchase-date-preview"], ["id_amount", "purchase-price-preview"],
+  ]) {
+    const source = document.getElementById(sourceId);
+    const preview = document.getElementById(previewId);
+    if (!source || !preview) continue;
+    const showValue = () => { preview.value = source.value || "—"; };
+    source.addEventListener("input", showValue);
+    showValue();
+  }
   const purpose = document.getElementById("id_asset_transaction_purpose");
   const purposeWrap = document.getElementById("equipment-purpose");
   if (assetSel && purpose && purposeWrap) {
@@ -209,7 +231,10 @@
     if (requires.job && !isFilled(jobSel)) missing++;
     if (requires.invoice_number && !isFilled(invoiceInput)) missing++;
     if (requires.receipt && !isFilled(receiptInput)) missing++;
-    if (requires.asset && !isFilled(assetSel)) missing++;
+    const equipmentSupplied = equipmentMode?.value === "new"
+      ? isFilled(document.getElementById("id_purchase-name")) && isFilled(document.getElementById("id_purchase-asset_type"))
+      : isFilled(assetSel) && !assetSel.disabled;
+    if (requires.asset && !equipmentSupplied) missing++;
     if (requires.transport && !isFilled(transportSel)) missing++;
     if (vehicleReqNow && !isFilled(vehicleSel)) missing++;
 

@@ -336,8 +336,8 @@ class EquipmentTests(TestCase):
         post("Repair", "749", Purpose.REPAIR)
         initial = self.client.get(url, {"year": 2026})
         summary = initial.context["asset"]
-        self.assertContains(initial, "Recorded Acquisition Transactions")
-        self.assertNotContains(initial, "Difference from original purchase price")
+        self.assertContains(initial, "Fully reconciled")
+        self.assertEqual(initial.context["reconciliation"]["difference"], Decimal("0"))
         self.assertNotContains(initial, "capital improvements")
         self.assertEqual((summary.purchase_price, summary.year_operating, summary.ownership_cost), (8000, 749, 8749))
         self.assertEqual(summary.linked_acquisitions, 8000)
@@ -395,7 +395,7 @@ class EquipmentTests(TestCase):
         post("Acquisition refund", "50", Purpose.ACQUISITION, purchase, refund=True)
         reconciliation = self.client.get(url, {"year": 2026})
         self.assertContains(reconciliation, "Difference from original purchase price")
-        self.assertEqual(reconciliation.context["acquisition_difference"], Decimal("-50"))
+        self.assertEqual(reconciliation.context["reconciliation"]["difference"], Decimal("-50"))
         self.assertEqual(reconciliation.context["asset"].ownership_cost, previous.ownership_cost)
         self.assertRedirects(
             self.client.post(reverse("moneypro_equipment:asset_delete", args=[asset.pk])),
@@ -457,6 +457,74 @@ class EquipmentTests(TestCase):
         self.assertEqual(response.context["portfolio"]["active_count"], 0)
         self.assertEqual(response.context["portfolio"]["year_operating"], 0)
         self.assertEqual(response.context["portfolio"]["ownership_cost"], 1000)
+
+    def test_historical_purchase_link_and_reconciliation_without_new_transactions(self):
+        asset = self.equipment("Workstation")
+        other_asset = self.equipment("Other equipment")
+        category = Category.objects.create(business=self.business, name="Equipment", category_type="expense")
+        subcategory = SubCategory.objects.create(business=self.business, category=category, name="Purchases")
+        foreign_category = Category.objects.create(business=self.other_business, name="Foreign", category_type="expense")
+        foreign_subcategory = SubCategory.objects.create(
+            business=self.other_business, category=foreign_category, name="Foreign purchases",
+        )
+
+        def entry(description, amount, **extra):
+            values = {"business": self.business, "subcategory": subcategory, "date": date(2026, 2, 1)}
+            values.update(extra)
+            return Transaction.objects.create(description=description, amount=Decimal(amount), **values)
+
+        first = entry("Workstation deposit", "400")
+        second = entry("Workstation balance", "600")
+        third = entry("Additional purchase", "50", asset=asset, asset_transaction_purpose=Purpose.UNCLASSIFIED)
+        elsewhere = entry("Other purchase", "400", asset=other_asset, asset_transaction_purpose=Purpose.ACQUISITION)
+        foreign = entry("Foreign purchase", "400", business=self.other_business, subcategory=foreign_subcategory)
+        refund = entry("Workstation refund", "1050", is_refund=True)
+        url = reverse("moneypro_equipment:link_purchase", args=[asset.pk])
+        detail = reverse("moneypro_equipment:asset_detail", args=[asset.pk])
+        initial = self.client.get(detail)
+        self.assertContains(initial, "No acquisition transaction linked")
+        self.assertNotContains(initial, "Difference from original purchase price")
+        self.assertContains(initial, url)
+        search = self.client.get(url, {
+            "start": "2026-01-01", "end": "2026-02-02", "query": "Workstation",
+            "amount": "400", "category": category.pk, "subcategory": subcategory.pk,
+        })
+        self.assertEqual(list(search.context["purchases"]), [first])
+        for invalid in (elsewhere, foreign, refund):
+            self.assertEqual(self.client.get(url, {"purchase": invalid.pk}).status_code, 404)
+            self.assertEqual(self.client.post(url, {"purchase": invalid.pk}).status_code, 404)
+
+        confirmation = self.client.get(url, {"purchase": first.pk})
+        self.assertContains(confirmation, "Confirm link")
+        self.assertIsNone(Transaction.objects.get(pk=first.pk).asset_id)
+        self.client.post(url, {"purchase": first.pk, "revision": "stale"})
+        self.assertIsNone(Transaction.objects.get(pk=first.pk).asset_id)
+        for purchase, status, difference in (
+            (first, "Partially reconciled", Decimal("-600")),
+            (second, "Fully reconciled", Decimal("0")),
+            (third, "Linked acquisition amount exceeds recorded purchase price", Decimal("50")),
+        ):
+            self.assertRedirects(self.client.post(url, {
+                "purchase": purchase.pk, "revision": purchase.updated_at.isoformat(),
+            }), detail)
+            purchase.refresh_from_db()
+            self.assertEqual((purchase.asset, purchase.asset_transaction_purpose), (asset, Purpose.ACQUISITION))
+            self.assertEqual((purchase.date, purchase.category, purchase.subcategory, purchase.trans_type),
+                             (date(2026, 2, 1), category, subcategory, Transaction.TransactionType.EXPENSE))
+            result = self.client.get(detail)
+            self.assertContains(result, status)
+            self.assertContains(result, reverse("ledger:transaction_detail", args=[purchase.pk]))
+            self.assertEqual(result.context["reconciliation"]["difference"], difference)
+
+        refund.asset = asset
+        refund.asset_transaction_purpose = Purpose.ACQUISITION
+        refund.save()
+        result = self.client.get(detail)
+        self.assertContains(result, "Partially reconciled")
+        self.assertEqual(result.context["asset"].acquisition_count, 4)
+        self.assertEqual(result.context["asset"].linked_acquisitions, 0)
+        self.assertEqual(result.context["asset"].ownership_cost, 1000)
+        self.assertEqual(Transaction.objects.count(), 6)
 
     def test_user_facing_delete_protects_flight_history_in_both_contexts(self):
         asset = self.equipment("Aircraft with history", model=self.model)

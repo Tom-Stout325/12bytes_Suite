@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from decimal import Decimal
-
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.core.paginator import Paginator
@@ -12,18 +10,20 @@ from django.http import FileResponse, Http404
 from django.shortcuts import get_object_or_404, redirect
 from django.urls import reverse
 from django.utils import timezone
-from django.views.generic import CreateView, DeleteView, DetailView, ListView, UpdateView
+from django.views.generic import CreateView, DeleteView, DetailView, ListView, TemplateView, UpdateView
 
 from assets.financials import (
+    acquisition_filter,
+    acquisition_reconciliation,
     category_breakdown,
     equipment_portfolio,
     linked_transactions,
     operating_expense_breakdown,
     with_equipment_finances,
 )
-from assets.forms import AssetForm, AssetTypeForm
+from assets.forms import AcquisitionSearchForm, AssetForm, AssetTypeForm
 from assets.models import Asset, AssetType
-from ledger.equipment import AssetTransactionPurpose
+from ledger.equipment import AssetTransactionPurpose, PURCHASE_POSTINGS, lock_equipment_business
 from ledger.models import RecurringExpense
 
 
@@ -120,9 +120,11 @@ class AssetDetailView(LoginRequiredMixin, EquipmentContextMixin, DetailView):
     template_name = "assets/assets/asset_detail.html"
     context_object_name = "asset"
 
+    @transaction.atomic
     def post(self, request, *args, **kwargs):
         if not self.moneypro or request.POST.get("action") != "archive":
             return self.http_method_not_allowed(request, *args, **kwargs)
+        lock_equipment_business(request.business)
         asset = get_object_or_404(self.equipment_queryset(), pk=kwargs["pk"])
         asset.is_active = False
         asset.save(update_fields=["is_active", "updated_at"])
@@ -157,9 +159,10 @@ class AssetDetailView(LoginRequiredMixin, EquipmentContextMixin, DetailView):
             selected = transactions.filter(date__year=year)
             if tab == "overview":
                 ctx["operating_breakdown"] = operating_expense_breakdown(transactions, year=year)
-                ctx["acquisition_difference"] = (
-                    self.object.linked_acquisitions - self.object.purchase_price
-                ).quantize(Decimal("0.01"))
+                ctx["reconciliation"] = acquisition_reconciliation(self.object)
+                ctx["acquisition_transactions"] = Paginator(
+                    transactions.filter(acquisition_filter()), 10,
+                ).get_page(self.request.GET.get("acquisition_page"))
             elif tab == "expenses":
                 purpose = self.request.GET.get("purpose", "")
                 if purpose in AssetTransactionPurpose.values:
@@ -238,6 +241,74 @@ class AssetDetailView(LoginRequiredMixin, EquipmentContextMixin, DetailView):
         return ctx
 
 
+class LinkEquipmentPurchaseView(LoginRequiredMixin, EquipmentContextMixin, TemplateView):
+    template_name = "assets/assets/link_equipment_purchase.html"
+
+    def get_asset(self, *, lock=False):
+        if not self.moneypro:
+            raise Http404
+        equipment = self.equipment_queryset()
+        if lock:
+            equipment = equipment.select_for_update()
+        return get_object_or_404(equipment, pk=self.kwargs["pk"])
+
+    def eligible_purchases(self, asset):
+        from ledger.models import Transaction
+
+        return Transaction.objects.filter(
+            business=self.request.business, trans_type__in=PURCHASE_POSTINGS,
+            is_refund=False, amount__gt=0,
+        ).filter(
+            Q(asset__isnull=True, asset_transaction_purpose="")
+            | Q(asset=asset, asset_transaction_purpose=AssetTransactionPurpose.UNCLASSIFIED)
+        )
+
+    def get_context_data(self, **kwargs):
+        ctx = super().get_context_data(**kwargs)
+        asset = self.get_asset()
+        purchases = self.eligible_purchases(asset).select_related("category", "subcategory", "contact")
+        if purchase_id := self.request.GET.get("purchase"):
+            try:
+                purchase_id = int(purchase_id)
+            except ValueError:
+                raise Http404 from None
+            ctx["purchase"] = get_object_or_404(purchases, pk=purchase_id)
+            ctx["purchase_revision"] = ctx["purchase"].updated_at.isoformat()
+        else:
+            form = AcquisitionSearchForm(self.request.GET, business=self.request.business)
+            ctx["search_form"] = form
+            if form.is_valid():
+                ctx["purchases"] = Paginator(form.filter_purchases(purchases), 25).get_page(
+                    self.request.GET.get("page")
+                )
+        ctx["asset"] = asset
+        return ctx
+
+    @transaction.atomic
+    def post(self, request, *args, **kwargs):
+        if not self.moneypro:
+            raise Http404
+        lock_equipment_business(request.business)
+        asset = self.get_asset()
+        try:
+            purchase_id = int(request.POST.get("purchase", ""))
+        except ValueError:
+            raise Http404 from None
+        purchases = self.eligible_purchases(asset)
+        purchase = get_object_or_404(purchases.select_for_update(), pk=purchase_id)
+        if request.POST.get("revision") != purchase.updated_at.isoformat():
+            messages.error(request, "This transaction changed. Review its current details before linking it.")
+            return redirect(self.equipment_url("link_purchase", pk=asset.pk))
+        asset = self.get_asset(lock=True)
+        # Update just the association so historical accounting fields stay as posted.
+        purchases.filter(pk=purchase.pk).update(
+            asset=asset, asset_transaction_purpose=AssetTransactionPurpose.ACQUISITION,
+            updated_at=timezone.now(),
+        )
+        messages.success(request, "Existing purchase linked to equipment.")
+        return redirect(self.equipment_url("asset_detail", pk=asset.pk))
+
+
 class EquipmentReceiptView(LoginRequiredMixin, EquipmentContextMixin, DetailView):
     def get(self, request, pk, transaction_pk=None):
         asset = get_object_or_404(self.equipment_queryset(), pk=pk)
@@ -290,6 +361,11 @@ class AssetUpdateView(LoginRequiredMixin, EquipmentContextMixin, UpdateView):
     form_class = AssetForm
     template_name = "assets/assets/asset_form.html"
 
+    @transaction.atomic
+    def post(self, request, *args, **kwargs):
+        lock_equipment_business(request.business)
+        return super().post(request, *args, **kwargs)
+
     def get_queryset(self):
         return self.equipment_queryset().select_related("asset_type")
 
@@ -325,6 +401,7 @@ class AssetDeleteView(LoginRequiredMixin, EquipmentContextMixin, DeleteView):
         detail_url = self.equipment_url("asset_detail", pk=self.object.pk)
         try:
             with transaction.atomic():
+                lock_equipment_business(self.request.business)
                 self.object = get_object_or_404(self.get_queryset().select_for_update(), pk=self.object.pk)
                 if self.object.flight_logs.exists():
                     messages.error(self.request, "This equipment has flight history. Mark it inactive to retain that history.")

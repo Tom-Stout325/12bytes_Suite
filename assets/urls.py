@@ -14,6 +14,7 @@ urlpatterns = [
     path("types/<int:pk>/edit/", views.AssetTypeUpdateView.as_view(), name="asset_type_update"),
     path("types/<int:pk>/delete/", views.AssetTypeDeleteView.as_view(), name="asset_type_delete"),
     path("<int:pk>/", views.AssetDetailView.as_view(), name="asset_detail"),
+    path("<int:pk>/link-purchase/", views.LinkEquipmentPurchaseView.as_view(), name="link_purchase"),
     path("<int:pk>/receipt/", views.EquipmentReceiptView.as_view(), name="asset_receipt"),
     path("<int:pk>/receipts/<int:transaction_pk>/", views.EquipmentReceiptView.as_view(), name="transaction_receipt"),
     path("<int:pk>/edit/", views.AssetUpdateView.as_view(), name="asset_update"),

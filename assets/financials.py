@@ -39,6 +39,27 @@ def operating_expense_breakdown(transactions, *, year):
     )
 
 
+def acquisition_filter(prefix=""):
+    return Q(**{
+        f"{prefix}asset_transaction_purpose": Purpose.ACQUISITION,
+        f"{prefix}trans_type__in": PURCHASE_POSTINGS,
+        f"{prefix}amount__gt": 0,
+    })
+
+
+def acquisition_reconciliation(asset):
+    if not asset.acquisition_count:
+        return {"status": "No acquisition transaction linked"}
+    difference = (asset.linked_acquisitions - asset.purchase_price).quantize(Decimal("0.01"))
+    if difference == 0:
+        status = "Fully reconciled"
+    elif difference < 0:
+        status = "Partially reconciled"
+    else:
+        status = "Linked acquisition amount exceeds recorded purchase price"
+    return {"status": status, "difference": difference}
+
+
 def with_equipment_finances(equipment, *, business, year):
     prefix = "transactions__"
     related = Q(transactions__business=business)
@@ -55,7 +76,7 @@ def with_equipment_finances(equipment, *, business, year):
 
     operating = related & operating_expense_filter(prefix)
     capital = match((Purpose.CAPITAL_IMPROVEMENT,), PURCHASE_POSTINGS)
-    acquisition = match((Purpose.ACQUISITION,), PURCHASE_POSTINGS)
+    acquisition = related & acquisition_filter(prefix)
     disposal = match((Purpose.DISPOSAL,), ("income",))
     unclassified = related & Q(transactions__asset_transaction_purpose=Purpose.UNCLASSIFIED)
     return equipment.annotate(
@@ -64,6 +85,7 @@ def with_equipment_finances(equipment, *, business, year):
         year_improvements=total(capital & selected),
         lifetime_improvements=total(capital),
         linked_acquisitions=total(acquisition),
+        acquisition_count=Count("transactions", filter=acquisition),
         linked_disposal=total(disposal),
         disposal_count=Count("transactions", filter=disposal),
         unclassified_count=Count("transactions", filter=unclassified),

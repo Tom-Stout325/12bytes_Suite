@@ -1,0 +1,54 @@
+{% extends "index.html" %}
+{% load crispy_forms_tags formatting %}
+{% block title %}Link Existing Purchase | MoneyPro{% endblock %}
+{% block content %}
+<div class="container-fluid px-2 px-md-3 py-3">
+  {% include "assets/_moneypro_breadcrumb.html" %}
+  <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+    <div><h1 class="h4 mb-1">Link Existing Purchase</h1><span class="text-muted">{{ asset.name }}</span></div>
+    <a class="btn btn-outline-secondary" href="{% url 'moneypro_equipment:asset_detail' asset.pk %}">Back to equipment</a>
+  </div>
+  {% if purchase %}
+    <section class="card card-body">
+      <h2 class="h5">{{ purchase.description }}</h2>
+      <p>{{ purchase.date|date:"M j, Y" }} · {{ purchase.amount|money }} · {{ purchase.category }} / {{ purchase.subcategory }}</p>
+      <p>Link this transaction to {{ asset.name }} as an Acquisition. Its amount and accounting category stay the same.</p>
+      <form method="post" class="d-flex flex-wrap gap-2">
+        {% csrf_token %}
+        <input type="hidden" name="purchase" value="{{ purchase.pk }}">
+        <input type="hidden" name="revision" value="{{ purchase_revision }}">
+        <button class="btn btn-brand" type="submit">Confirm link</button>
+        <a class="btn btn-outline-secondary" href="{% url 'moneypro_equipment:link_purchase' asset.pk %}">Cancel</a>
+      </form>
+    </section>
+  {% else %}
+    <form method="get" class="card card-body mb-3">
+      <div class="row g-2">
+        {% for field in search_form %}<div class="col-12 col-md-4">{{ field|as_crispy_field }}</div>{% endfor %}
+      </div>
+      <div><button class="btn btn-brand" type="submit">Search purchases</button></div>
+    </form>
+    {% if search_form.is_valid %}
+      <div class="card">
+        <ul class="list-group list-group-flush">
+          {% for item in purchases %}
+            <li class="list-group-item d-flex flex-wrap align-items-center justify-content-between gap-2">
+              <div>
+                <a class="fw-semibold" href="{% url 'ledger:transaction_detail' item.pk %}">{{ item.description }}</a>
+                <div class="small text-muted">{{ item.date|date:"M j, Y" }} · {{ item.category }} / {{ item.subcategory }}{% if item.contact %} · {{ item.contact }}{% endif %}</div>
+              </div>
+              <div class="d-flex align-items-center gap-2">
+                <span>{{ item.amount|money }}</span>
+                <a href="?purchase={{ item.pk }}" class="btn btn-outline-secondary btn-sm">Review purchase</a>
+              </div>
+            </li>
+          {% empty %}
+            <li class="list-group-item text-muted">No eligible purchases match these filters.</li>
+          {% endfor %}
+        </ul>
+        {% include "assets/assets/_moneypro_pagination.html" with results=purchases %}
+      </div>
+    {% endif %}
+  {% endif %}
+</div>
+{% endblock %}
