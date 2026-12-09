@@ -1,3 +1,5 @@
+import re
+
 from django.contrib.auth.models import AnonymousUser
 from django.test import RequestFactory, SimpleTestCase
 from django.template.loader import render_to_string
@@ -33,8 +35,9 @@ class FlightPlanSidebarTests(SimpleTestCase):
             ("Equipment", "assets:asset_list"),
             ("Operations", "operations:ops_plan_index"),
         ):
-            self.assertEqual(html.count(f'href="{reverse(route_name)}"'), 2)
-            self.assertEqual(html.count(f"> {label}"), 2)
+            child_url = re.escape(reverse(route_name))
+            links = re.findall(rf'href="{child_url}">\s*<i [^>]+></i> {re.escape(label)}\s*</a>', html)
+            self.assertEqual(len(links), 2)
         self.assertNotIn('class="suite-nav-link active" href="/flightlogs/"', html)
 
     def test_flightplan_and_current_child_are_active_for_each_app(self):

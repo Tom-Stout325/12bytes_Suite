@@ -137,6 +137,10 @@ class Asset(BusinessOwnedModelMixin):
         related_name="assets",
     )
     is_active = models.BooleanField(default=True)
+    is_flightplan_equipment = models.BooleanField(
+        default=False,
+        help_text="Include this equipment in FlightPlan equipment management.",
+    )
     aircraft_model = models.ForeignKey(
         AircraftModel,
         null=True,

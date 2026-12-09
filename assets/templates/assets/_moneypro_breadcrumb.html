@@ -1,0 +1,17 @@
+{% if moneypro_equipment %}
+  <nav aria-label="Equipment breadcrumbs" class="small mb-2">
+    <ol class="breadcrumb mb-0">
+      <li class="breadcrumb-item"><a href="{% url 'dashboard:moneypro_home' %}">MoneyPro</a></li>
+      {% if request.resolver_match.url_name == "asset_list" %}
+        <li class="breadcrumb-item active" aria-current="page">Equipment</li>
+      {% else %}
+        <li class="breadcrumb-item"><a href="{% url 'moneypro_equipment:asset_list' %}">Equipment</a></li>
+        {% if request.resolver_match.url_name == "asset_type_list" %}
+          <li class="breadcrumb-item active" aria-current="page">Equipment Types</li>
+        {% elif request.resolver_match.url_name|slice:":11" == "asset_type_" %}
+          <li class="breadcrumb-item"><a href="{% url 'moneypro_equipment:asset_type_list' %}">Equipment Types</a></li>
+        {% endif %}
+      {% endif %}
+    </ol>
+  </nav>
+{% endif %}

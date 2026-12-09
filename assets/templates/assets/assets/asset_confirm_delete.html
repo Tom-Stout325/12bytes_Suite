@@ -4,13 +4,14 @@
 
 {% block content %}
 <div class="container-fluid px-2 px-md-3 py-3">
+  {% include "assets/_moneypro_breadcrumb.html" %}
 
   <div class="d-flex justify-content-between align-items-center mb-3">
     <div>
       <h1 class="h4 mb-0 text-danger-brand">Delete Equipment</h1>
       <div class="text-muted small">This cannot be undone.</div>
     </div>
-    <a class="btn btn-outline-secondary" href="{% url 'assets:asset_detail' object.pk %}">Back</a>
+    <a class="btn btn-outline-secondary" href="{% url equipment_namespace|add:":asset_detail" object.pk %}">Back</a>
   </div>
 
   <div class="card shadow-sm border-0 rounded-4">
@@ -20,7 +21,7 @@
       <form method="post">
         {% csrf_token %}
         <div class="d-flex flex-column flex-sm-row justify-content-end gap-2">
-          <a class="btn btn-outline-secondary" href="{% url 'assets:asset_detail' object.pk %}">Cancel</a>
+          <a class="btn btn-outline-secondary" href="{% url equipment_namespace|add:":asset_detail" object.pk %}">Cancel</a>
           <button class="btn btn-danger" type="submit">
             <i class="fa-solid fa-trash me-1"></i> Delete
           </button>

@@ -4,12 +4,13 @@
 
 {% block content %}
 <div class="container-fluid px-2 px-md-3 py-3">
+  {% include "assets/_moneypro_breadcrumb.html" %}
   <div class="d-flex justify-content-between align-items-center mb-3">
     <div>
       <h1 class="h4 mb-0 text-secondary-brand">{% if object %}Edit Equipment Type{% else %}Add Equipment Type{% endif %}</h1>
       <div class="text-muted small">Examples: Drone, Controller, Battery, Computer</div>
     </div>
-    <a class="btn btn-outline-secondary" href="{% url 'assets:asset_type_list' %}">Back</a>
+    <a class="btn btn-outline-secondary" href="{% url equipment_namespace|add:":asset_type_list" %}">Back</a>
   </div>
 
   <form method="post" novalidate>
@@ -39,7 +40,7 @@
         </div>
 
         <div class="d-flex flex-column flex-sm-row justify-content-end gap-2 mt-4">
-          <a class="btn btn-outline-secondary" href="{% url 'assets:asset_type_list' %}">Cancel</a>
+          <a class="btn btn-outline-secondary" href="{% url equipment_namespace|add:":asset_type_list" %}">Cancel</a>
           <button class="btn btn-brand" type="submit">
             <i class="fa-solid fa-floppy-disk me-1"></i> Save
           </button>

@@ -696,8 +696,9 @@ class FlightLogDJIUploadTests(TestCase):
         )
 
     @mock.patch("flightlogs.services.dji.importer.parse_dji_source")
-    def test_exact_normalized_equipment_serial_populates_registration(self, parse_mock):
+    def test_exact_serial_matches_equipment_outside_flightplan_and_populates_registration(self, parse_mock):
         equipment = self.make_equipment(serial="  component-aircraft-serial  ")
+        self.assertFalse(equipment.is_flightplan_equipment)
         parse_mock.return_value = parser_payload()
         self.upload(content=b"equipment-exact")
         log = FlightLog.objects.get()

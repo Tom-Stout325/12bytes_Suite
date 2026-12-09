@@ -448,6 +448,9 @@ class Transaction(BusinessOwnedModelMixin):
         # -------------------------
         # Tenant consistency checks
         # -------------------------
+        if self.asset_id and self.business_id and self.asset.business_id != self.business_id:
+            raise ValidationError({"asset": "Select equipment for this business."})
+
         if self.subcategory_id and self.business_id and self.subcategory.business_id != self.business_id:
             raise ValidationError({"subcategory": "Subcategory does not belong to this business."})
 
@@ -843,6 +846,9 @@ class RecurringExpense(BusinessOwnedModelMixin):
 
         if self.day_of_month < 1 or self.day_of_month > 31:
             raise ValidationError({"day_of_month": "Enter a day between 1 and 31."})
+
+        if self.asset_id and self.business_id and self.asset.business_id != self.business_id:
+            raise ValidationError({"asset": "Select equipment for this business."})
 
         if self.subcategory_id and self.business_id and self.subcategory.business_id != self.business_id:
             raise ValidationError({"subcategory": "Subcategory does not belong to this business."})

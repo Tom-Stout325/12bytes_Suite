@@ -5,12 +5,19 @@ from django import forms
 from django.core.exceptions import ValidationError
 from crispy_forms.helper import FormHelper
 from crispy_forms.layout import Div, Field, HTML, Layout
+from django.db.models import Q
 from django.db.models.functions import Lower
 from django.utils import timezone
 
 from ledger.models import Category, Job, Contact, SubCategory, Transaction, Team, RecurringExpense
 from vehicles.models import Vehicle
 from assets.models import Asset, AssetType
+
+
+def equipment_choices(business, current_asset_id):
+    return Asset.objects.filter(business=business).filter(
+        Q(is_active=True) | Q(pk=current_asset_id)
+    ).order_by("name", "pk")
 
 
 class TransactionForm(forms.ModelForm):
@@ -102,10 +109,11 @@ class TransactionForm(forms.ModelForm):
         if not (self.instance and self.instance.pk) and not self.is_bound:
             self.initial["amount"] = ""
 
-        # Asset dropdown (used for depreciation / 179 / capitalizable items)
+        # Equipment is optional unless required by the transaction subcategory.
         self.fields["asset"].required = False
-        self.fields["asset"].label = "Asset"
-        self.fields["asset"].queryset = Asset.objects.filter(business=self.business).order_by("name")
+        self.fields["asset"].label = "Associate with existing equipment"
+        self.fields["asset"].queryset = equipment_choices(self.business, self.instance.asset_id)
+        self.fields["asset"].empty_label = "No equipment association"
         self.fields["asset"].widget.attrs.setdefault("class", "form-select")
         self.fields["equipment_asset_type"].queryset = AssetType.objects.filter(
             business=self.business, is_active=True
@@ -167,7 +175,7 @@ class TransactionForm(forms.ModelForm):
             if self.existing_asset_id or cleaned.get("asset"):
                 self.add_error(
                     "create_equipment_asset",
-                    "This transaction already has an asset selected. Clear it to create a new one.",
+                    "Use the existing equipment association or clear it before creating new equipment.",
                 )
             if not cleaned.get("equipment_asset_type"):
                 self.add_error("equipment_asset_type", "Select an equipment type for the new asset.")
@@ -271,7 +279,9 @@ class RecurringExpenseForm(forms.ModelForm):
         self.fields["contact"].label = "Contact"
         self.fields["team"].queryset = Team.objects.filter(business=self.business, is_active=True).order_by("sort_order", "name")
         self.fields["job"].queryset = Job.objects.filter(business=self.business).order_by("-is_active", "-job_year", "job_number", "label")
-        self.fields["asset"].queryset = Asset.objects.filter(business=self.business).order_by("name")
+        self.fields["asset"].queryset = equipment_choices(self.business, self.instance.asset_id)
+        self.fields["asset"].empty_label = "No equipment association"
+        self.fields["asset"].label = "Associate with existing equipment"
         self.fields["vehicle"].queryset = Vehicle.objects.filter(
             business=self.business,
             is_active=True,

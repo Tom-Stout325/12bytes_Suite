@@ -5,9 +5,9 @@ from django.contrib.auth.decorators import login_required
 from django.contrib import messages
 from django.db import transaction as db_transaction
 from django.db.models import Q
-from django.urls import reverse_lazy
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect
+from django.urls import reverse, reverse_lazy
 
 from django.views.generic import (
         CreateView, 
@@ -26,6 +26,8 @@ from .forms import (
         JobForm
     )
 
+
+from assets.models import Asset
 
 from .models import (
     Contact,
@@ -120,8 +122,37 @@ class TransactionCreateView(LoginRequiredMixin, CreateView):
         kwargs["business"] = self.request.business
         return kwargs
 
+    def get_initial(self):
+        initial = super().get_initial()
+        asset_id = self.request.GET.get("asset")
+        if asset_id is not None:
+            try:
+                asset_id = int(asset_id)
+            except ValueError:
+                asset_id = None
+            self.preselected_asset = get_object_or_404(
+                Asset, pk=asset_id, business=self.request.business, is_active=True,
+            )
+            initial["asset"] = self.preselected_asset.pk
+        return initial
+
+    def get_context_data(self, **kwargs):
+        ctx = super().get_context_data(**kwargs)
+        if getattr(self, "preselected_asset", None):
+            ctx["cancel_url"] = reverse(
+                "moneypro_equipment:asset_detail", args=[self.preselected_asset.pk],
+            )
+        return ctx
+
     def form_valid(self, form):
         self.object = save_transaction_with_optional_asset(form=form, business=self.request.business)
+        if getattr(self, "preselected_asset", None) and self.object.asset_id == self.preselected_asset.pk:
+            return redirect(
+                reverse(
+                    "moneypro_equipment:asset_detail", args=[self.object.asset_id],
+                    query={"year": self.object.date.year},
+                )
+            )
         return redirect(self.get_success_url())
 
 
@@ -152,7 +183,7 @@ class TransactionDetailView(LoginRequiredMixin, DetailView):
     def get_queryset(self):
         return (
             Transaction.objects.filter(business=self.request.business)
-            .select_related("category", "subcategory", "team", "contact", "job", "vehicle")
+            .select_related("category", "subcategory", "team", "contact", "job", "vehicle", "asset")
         )
 
 

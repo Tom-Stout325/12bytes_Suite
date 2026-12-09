@@ -10,7 +10,7 @@ from django.urls import reverse
 from accounts.models import CompanyProfile
 from assets.models import Asset, AssetType
 from core.models import Business, BusinessMembership
-from ledger.models import Category, Job, SubCategory, Transaction
+from ledger.models import Category, Job, RecurringExpense, SubCategory, Transaction
 
 
 class JobOrderingTests(TestCase):
@@ -160,6 +160,7 @@ class TransactionAssetCreationTests(TestCase):
         asset = Transaction.objects.select_related("asset").get().asset
         self.assertEqual(asset.business, self.business)
         self.assertEqual(asset.asset_type, self.asset_type)
+        self.assertFalse(asset.is_flightplan_equipment)
         self.assertEqual(asset.purchase_date, date(2026, 8, 27))
         self.assertEqual(asset.placed_in_service_date, date(2026, 8, 27))
         self.assertEqual(asset.purchase_price, Decimal("1299.00"))
@@ -204,3 +205,96 @@ class TransactionAssetCreationTests(TestCase):
                 )
         self.assertFalse(Transaction.objects.exists())
         self.assertFalse(Asset.objects.exists())
+
+    def make_asset(self, *, active=True, foreign=False):
+        return Asset.objects.create(
+            business=self.other_business if foreign else self.business,
+            asset_type=self.other_asset_type if foreign else self.asset_type,
+            name="Existing equipment", purchase_date=date(2026, 1, 1), is_active=active,
+        )
+
+    def test_add_expense_preselects_active_equipment_and_links_original_transaction(self):
+        asset = self.make_asset()
+        url = reverse("ledger:transaction_create", query={"asset": asset.pk})
+        detail = reverse("moneypro_equipment:asset_detail", args=[asset.pk])
+        response = self.client.get(url)
+        self.assertEqual(response.context["form"]["asset"].value(), asset.pk)
+        self.assertContains(response, f'href="{detail}"')
+        response = self.client.post(url, self.transaction_data(self.office, asset=asset.pk))
+        self.assertRedirects(response, f"{detail}?year=2026")
+        transaction = Transaction.objects.get(asset=asset)
+        self.assertEqual(transaction.trans_type, Transaction.TransactionType.EXPENSE)
+        self.assertEqual(Asset.objects.count(), 1)
+        self.assertContains(self.client.get(reverse("ledger:transaction_detail", args=[transaction.pk])), f'href="{detail}"')
+
+    def test_inactive_equipment_is_available_only_on_its_historical_transaction(self):
+        asset = self.make_asset()
+        self.client.post(reverse("ledger:transaction_create"), self.transaction_data(self.equipment, asset=asset.pk))
+        transaction = Transaction.objects.get()
+        asset.is_active = False
+        asset.save()
+        create_url = reverse("ledger:transaction_create")
+        edit_url = reverse("ledger:transaction_update", args=[transaction.pk])
+        self.assertNotIn(asset, self.client.get(create_url).context["form"].fields["asset"].queryset)
+        self.assertEqual(self.client.get(f"{create_url}?asset={asset.pk}").status_code, 404)
+        invalid = self.client.post(create_url, self.transaction_data(self.office, asset=asset.pk))
+        self.assertIn("asset", invalid.context["form"].errors)
+        existing = self.client.get(edit_url)
+        self.assertEqual(existing.context["form"]["asset"].value(), asset.pk)
+        self.assertContains(existing, "accordion-collapse collapse show")
+        self.assertRedirects(
+            self.client.post(edit_url, self.transaction_data(self.office, asset=asset.pk)),
+            reverse("ledger:transaction_list"),
+        )
+        transaction.refresh_from_db()
+        self.assertEqual(transaction.asset, asset)
+        self.assertEqual(transaction.subcategory, self.office)
+
+    def test_foreign_asset_is_rejected_by_preselection_form_and_model_saves(self):
+        asset = self.make_asset(foreign=True)
+        create_url = reverse("ledger:transaction_create")
+        self.assertEqual(self.client.get(f"{create_url}?asset={asset.pk}").status_code, 404)
+        response = self.client.post(create_url, self.transaction_data(self.office, asset=asset.pk))
+        self.assertIn("asset", response.context["form"].errors)
+        for model in (Transaction, RecurringExpense):
+            with self.subTest(model=model):
+                instance = model(business=self.business, asset=asset, subcategory=self.office, description="Example")
+                if model is RecurringExpense:
+                    instance.name = "Example"
+                with self.assertRaises(ValidationError) as error:
+                    instance.save()
+                self.assertIn("asset", error.exception.message_dict)
+
+    def test_existing_equipment_and_new_equipment_are_mutually_exclusive(self):
+        asset = self.make_asset()
+        response = self.client.post(reverse("ledger:transaction_create"), self.transaction_data(
+            self.office, asset=asset.pk, create_equipment_asset="on", equipment_asset_type=self.asset_type.pk,
+        ))
+        self.assertIn("create_equipment_asset", response.context["form"].errors)
+        self.assertFalse(Transaction.objects.exists())
+        self.assertEqual(Asset.objects.count(), 1)
+
+    def test_recurring_expense_links_equipment_and_posts_once(self):
+        asset = self.make_asset()
+        create_url = reverse("ledger:recurring_expense_create")
+        data = {
+            "name": "Storage", "asset": asset.pk, "subcategory": self.office.pk,
+            "description": "Storage", "amount": "55.00", "frequency": "monthly",
+            "day_of_month": 1, "next_run_date": "2026-01-01", "is_active": "on",
+        }
+        response = self.client.post(create_url, data)
+        self.assertRedirects(response, reverse("ledger:recurring_expense_list"))
+        expense = RecurringExpense.objects.get()
+        self.assertEqual(expense.asset, asset)
+        asset.is_active = False
+        asset.save()
+        edit_url = reverse("ledger:recurring_expense_update", args=[expense.pk])
+        self.assertEqual(self.client.get(edit_url).context["form"]["asset"].value(), asset.pk)
+        self.assertRedirects(self.client.post(edit_url, data), reverse("ledger:recurring_expense_list"))
+        foreign = self.make_asset(foreign=True)
+        invalid = self.client.post(edit_url, {**data, "asset": foreign.pk})
+        self.assertIn("asset", invalid.context["form"].errors)
+        process_url = reverse("ledger:process_recurring_expenses")
+        for _ in range(2):
+            self.client.post(process_url, {"process_year": 2026, "process_month": 1})
+        self.assertEqual(Transaction.objects.get().asset, asset)

@@ -2,50 +2,151 @@ from __future__ import annotations
 
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin
-from django.db.models import Sum
+from django.core.paginator import Paginator
+from django.db import transaction
+from django.db.models import Count, Q, Sum
 from django.db.models.deletion import ProtectedError
-from django.shortcuts import redirect
-from django.urls import reverse_lazy
+from django.shortcuts import get_object_or_404, redirect
+from django.urls import reverse
+from django.utils import timezone
 from django.views.generic import CreateView, DeleteView, DetailView, ListView, UpdateView
 
 from assets.forms import AssetForm, AssetTypeForm
 from assets.models import Asset, AssetType
+from ledger.models import RecurringExpense, Transaction
+from reports.profit_loss import SIGNED_AMOUNT
 
 
-class AssetListView(LoginRequiredMixin, ListView):
+class EquipmentContextMixin:
+    @property
+    def moneypro(self):
+        return self.request.resolver_match.namespace == "moneypro_equipment"
+
+    def equipment_queryset(self):
+        equipment = Asset.objects.filter(business=self.request.business)
+        if not self.moneypro:
+            equipment = equipment.filter(is_flightplan_equipment=True)
+        return equipment
+
+    def equipment_url(self, name, **kwargs):
+        return reverse(f"{self.request.resolver_match.namespace}:{name}", kwargs=kwargs)
+
+    def get_context_data(self, **kwargs):
+        return super().get_context_data(
+            equipment_namespace=self.request.resolver_match.namespace,
+            moneypro_equipment=self.moneypro,
+            **kwargs,
+        )
+
+
+def expense_year(request):
+    current_year = timezone.localdate().year
+    try:
+        year = int(request.GET.get("year", current_year))
+    except ValueError:
+        return current_year
+    return year if 1 <= year <= 9998 else current_year
+
+
+def linked_transactions(business):
+    return Transaction.objects.filter(business=business, asset__business=business)
+
+
+def linked_totals(queryset):
+    amount = SIGNED_AMOUNT
+    expense = Q(trans_type=Transaction.TransactionType.EXPENSE)
+    acquisition = Q(trans_type=Transaction.TransactionType.ASSET)
+    return queryset.aggregate(
+        expense=Sum(amount, filter=expense, default=0),
+        acquisition=Sum(amount, filter=acquisition, default=0),
+        other=Sum(amount, filter=~(expense | acquisition), default=0),
+    )
+
+
+class AssetListView(LoginRequiredMixin, EquipmentContextMixin, ListView):
     model = Asset
     template_name = "assets/assets/asset_list.html"
     context_object_name = "assets"
 
     def get_queryset(self):
-        qs = Asset.objects.filter(business=self.request.business).select_related("asset_type")
-        if self.request.GET.get("show") != "all":
+        qs = self.equipment_queryset().select_related("asset_type")
+        if self.moneypro:
+            visibility = self.request.GET.get("visibility")
+            if visibility in {"flightplan", "moneypro"}:
+                qs = qs.filter(is_flightplan_equipment=visibility == "flightplan")
+            status = self.request.GET.get("status", "active")
+            if status == "disposed":
+                qs = qs.filter(disposed_date__isnull=False)
+            elif status != "all":
+                qs = qs.filter(is_active=status != "inactive")
+            search = self.request.GET.get("q", "").strip()
+            if search:
+                qs = qs.filter(
+                    Q(name__icontains=search) | Q(manufacturer__icontains=search)
+                    | Q(model__icontains=search) | Q(serial_number__icontains=search)
+                )
+        elif self.request.GET.get("show") != "all":
             qs = qs.filter(is_active=True)
-        asset_type = self.request.GET.get("type") or ""
+        asset_type = self.request.GET.get("type", "")
         if asset_type:
-            qs = qs.filter(asset_type_id=asset_type)
-        return qs.order_by("-purchase_date", "name")
+            try:
+                qs = qs.filter(asset_type_id=int(asset_type))
+            except ValueError:
+                return qs.none()
+        return qs.order_by("-purchase_date", "name", "pk")
 
     def get_context_data(self, **kwargs):
         ctx = super().get_context_data(**kwargs)
+        business = self.request.business
         ctx["type_filter"] = self.request.GET.get("type") or ""
         ctx["show_all"] = self.request.GET.get("show") == "all"
-        ctx["type_choices"] = AssetType.objects.filter(business=self.request.business).order_by("sort_order", "name")
+        ctx["type_choices"] = AssetType.objects.filter(business=business).order_by("sort_order", "name")
+        if self.moneypro:
+            year = expense_year(self.request)
+            ctx.update(
+                year=year,
+                search=self.request.GET.get("q", "").strip(),
+                visibility=self.request.GET.get("visibility", ""),
+                status=self.request.GET.get("status", "active"),
+                active_equipment=Asset.objects.filter(business=business, is_active=True).aggregate(
+                    count=Count("pk"), cost=Sum("purchase_price", default=0)
+                ),
+                year_totals=linked_totals(linked_transactions(business).filter(date__year=year)),
+            )
         return ctx
 
 
-class AssetDetailView(LoginRequiredMixin, DetailView):
+class AssetDetailView(LoginRequiredMixin, EquipmentContextMixin, DetailView):
     model = Asset
     template_name = "assets/assets/asset_detail.html"
     context_object_name = "asset"
 
     def get_queryset(self):
-        return Asset.objects.filter(business=self.request.business).select_related(
+        return self.equipment_queryset().select_related(
             "asset_type", "aircraft_model", "drone_model", "drone_model__battery_family"
         )
 
     def get_context_data(self, **kwargs):
         ctx = super().get_context_data(**kwargs)
+        if self.moneypro:
+            year = expense_year(self.request)
+            business = self.request.business
+            transactions = linked_transactions(business).filter(asset=self.object)
+            selected = transactions.filter(date__year=year)
+            ctx.update(
+                year=year,
+                year_totals=linked_totals(selected),
+                lifetime_totals=linked_totals(transactions),
+                category_totals=selected.values("category__name", "subcategory__name", "trans_type")
+                .annotate(total=Sum(SIGNED_AMOUNT))
+                .order_by("category__name", "subcategory__name", "trans_type"),
+                transaction_page=Paginator(
+                    selected.select_related("category", "subcategory"), 25
+                ).get_page(self.request.GET.get("page")),
+                recurring_expenses=RecurringExpense.objects.filter(
+                    business=business, asset=self.object,
+                ).select_related("subcategory"),
+            )
         if not self.object.drone_model_id and not self.object.aircraft_model_id:
             return ctx
         from flightlogs.models import FlightLog
@@ -104,64 +205,93 @@ class AssetDetailView(LoginRequiredMixin, DetailView):
         return ctx
 
 
-class AssetCreateView(LoginRequiredMixin, CreateView):
+class AssetCreateView(LoginRequiredMixin, EquipmentContextMixin, CreateView):
     model = Asset
     form_class = AssetForm
     template_name = "assets/assets/asset_form.html"
 
+    def get_initial(self):
+        initial = super().get_initial()
+        initial["is_flightplan_equipment"] = not self.moneypro
+        return initial
+
     def get_form_kwargs(self):
         kwargs = super().get_form_kwargs()
         kwargs["business"] = self.request.business
+        kwargs["general_equipment"] = self.moneypro
         return kwargs
 
     def form_valid(self, form):
         form.instance.business = self.request.business
         resp = super().form_valid(form)
-        messages.success(self.request, "Equipment created.")
+        if not self.moneypro and not self.object.is_flightplan_equipment:
+            messages.success(self.request, "Equipment created and available in MoneyPro.")
+        else:
+            messages.success(self.request, "Equipment created.")
         return resp
 
     def get_success_url(self):
-        return reverse_lazy("assets:asset_detail", kwargs={"pk": self.object.pk})
+        if not self.moneypro and not self.object.is_flightplan_equipment:
+            return self.equipment_url("asset_list")
+        return self.equipment_url("asset_detail", pk=self.object.pk)
 
 
-class AssetUpdateView(LoginRequiredMixin, UpdateView):
+class AssetUpdateView(LoginRequiredMixin, EquipmentContextMixin, UpdateView):
     model = Asset
     form_class = AssetForm
     template_name = "assets/assets/asset_form.html"
 
     def get_queryset(self):
-        return Asset.objects.filter(business=self.request.business).select_related("asset_type")
+        return self.equipment_queryset().select_related("asset_type")
 
     def get_form_kwargs(self):
         kwargs = super().get_form_kwargs()
         kwargs["business"] = self.request.business
+        kwargs["general_equipment"] = self.moneypro
         return kwargs
 
     def form_valid(self, form):
         resp = super().form_valid(form)
-        messages.success(self.request, "Equipment updated.")
+        if not self.moneypro and not self.object.is_flightplan_equipment:
+            messages.success(self.request, "Equipment removed from FlightPlan. It remains available in MoneyPro.")
+        else:
+            messages.success(self.request, "Equipment updated.")
         return resp
 
     def get_success_url(self):
-        return reverse_lazy("assets:asset_detail", kwargs={"pk": self.object.pk})
+        if not self.moneypro and not self.object.is_flightplan_equipment:
+            return self.equipment_url("asset_list")
+        return self.equipment_url("asset_detail", pk=self.object.pk)
 
 
-class AssetDeleteView(LoginRequiredMixin, DeleteView):
+class AssetDeleteView(LoginRequiredMixin, EquipmentContextMixin, DeleteView):
+    http_method_names = ["get", "post", "head", "options"]
     model = Asset
     template_name = "assets/assets/asset_confirm_delete.html"
 
     def get_queryset(self):
-        return Asset.objects.filter(business=self.request.business)
+        return self.equipment_queryset()
 
-    def delete(self, request, *args, **kwargs):
+    def form_valid(self, form):
+        detail_url = self.equipment_url("asset_detail", pk=self.object.pk)
+        try:
+            with transaction.atomic():
+                self.object = get_object_or_404(self.get_queryset().select_for_update(), pk=self.object.pk)
+                if self.object.flight_logs.exists():
+                    messages.error(self.request, "This equipment has flight history. Mark it inactive to retain that history.")
+                    return redirect(detail_url)
+                response = super().form_valid(form)
+        except ProtectedError:
+            messages.error(self.request, "This equipment is linked to financial records. Mark it inactive to retain those links.")
+            return redirect(detail_url)
         messages.success(self.request, "Equipment deleted.")
-        return super().delete(request, *args, **kwargs)
+        return response
 
     def get_success_url(self):
-        return reverse_lazy("assets:asset_list")
+        return self.equipment_url("asset_list")
 
 
-class AssetTypeListView(LoginRequiredMixin, ListView):
+class AssetTypeListView(LoginRequiredMixin, EquipmentContextMixin, ListView):
     model = AssetType
     template_name = "assets/types/asset_type_list.html"
     context_object_name = "asset_types"
@@ -170,7 +300,7 @@ class AssetTypeListView(LoginRequiredMixin, ListView):
         return AssetType.objects.filter(business=self.request.business).order_by("sort_order", "name")
 
 
-class AssetTypeCreateView(LoginRequiredMixin, CreateView):
+class AssetTypeCreateView(LoginRequiredMixin, EquipmentContextMixin, CreateView):
     model = AssetType
     form_class = AssetTypeForm
     template_name = "assets/types/asset_type_form.html"
@@ -182,10 +312,10 @@ class AssetTypeCreateView(LoginRequiredMixin, CreateView):
         return resp
 
     def get_success_url(self):
-        return reverse_lazy("assets:asset_type_list")
+        return self.equipment_url("asset_type_list")
 
 
-class AssetTypeUpdateView(LoginRequiredMixin, UpdateView):
+class AssetTypeUpdateView(LoginRequiredMixin, EquipmentContextMixin, UpdateView):
     model = AssetType
     form_class = AssetTypeForm
     template_name = "assets/types/asset_type_form.html"
@@ -199,10 +329,10 @@ class AssetTypeUpdateView(LoginRequiredMixin, UpdateView):
         return resp
 
     def get_success_url(self):
-        return reverse_lazy("assets:asset_type_list")
+        return self.equipment_url("asset_type_list")
 
 
-class AssetTypeDeleteView(LoginRequiredMixin, DeleteView):
+class AssetTypeDeleteView(LoginRequiredMixin, EquipmentContextMixin, DeleteView):
     model = AssetType
     template_name = "assets/types/asset_type_confirm_delete.html"
 
@@ -215,9 +345,9 @@ class AssetTypeDeleteView(LoginRequiredMixin, DeleteView):
             self.object.delete()
         except ProtectedError:
             messages.error(request, "This type is used by one or more equipment records. Mark it inactive instead.")
-            return redirect("assets:asset_type_list")
+            return redirect(self.equipment_url("asset_type_list"))
         messages.success(self.request, "Equipment type deleted.")
         return redirect(self.get_success_url())
 
     def get_success_url(self):
-        return reverse_lazy("assets:asset_type_list")
+        return self.equipment_url("asset_type_list")

@@ -26,7 +26,6 @@
   const teamWrap = document.getElementById("teamWrap");
   const jobWrap = document.getElementById("jobWrap");
   const receiptWrap = document.getElementById("receiptWrap");
-  const assetWrap = document.getElementById("assetWrap");
 
   const transportReq = document.getElementById("transportReq");
   const vehicleReq = document.getElementById("vehicleReq");
@@ -92,7 +91,7 @@
   function openOptionalAccordionIfNeeded(requires) {
     if (!optCollapseEl) return;
 
-    const needsAccordion = !!(requires.team || requires.job || requires.receipt || requires.asset);
+    const needsAccordion = !!(requires.team || requires.job || requires.receipt || requires.asset || isFilled(assetSel));
     const hasErrors = optCollapseEl.querySelector(".is-invalid, .invalid-feedback.d-block");
 
     if (!needsAccordion && !hasErrors) return;
@@ -116,7 +115,7 @@
       teamWrap && (teamWrap.style.display = "none");
       jobWrap && (jobWrap.style.display = "none");
       receiptWrap && (receiptWrap.style.display = "none");
-      assetWrap && (assetWrap.style.display = "none");
+      if (assetReq) assetReq.classList.add("d-none");
 
       return;
     }
@@ -142,7 +141,6 @@
     if (receiptWrap) receiptWrap.style.display = requires.receipt ? "" : "none";
     if (receiptReq) receiptReq.classList.toggle("d-none", !requires.receipt);
 
-    if (assetWrap) assetWrap.style.display = requires.asset ? "" : "none";
     if (assetReq) assetReq.classList.toggle("d-none", !requires.asset);
 
     // Invoice (badge only)

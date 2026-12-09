@@ -526,7 +526,7 @@ def export_flightlogs_csv(request):
 
 @login_required
 def flightlog_detail(request, pk):
-    log = get_object_or_404(_business_logs(request), pk=pk)
+    log = get_object_or_404(_business_logs(request).select_related("equipment"), pk=pk)
     return render(request, "flightlogs/flightlog_detail.html", {"log": log, "current_page": "flightlogs"})
 
 

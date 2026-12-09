@@ -26,13 +26,14 @@
 
 {% block content %}
 <div class="container-fluid px-2 px-md-3 py-3">
+  {% include "assets/_moneypro_breadcrumb.html" %}
 
   <div class="d-flex justify-content-between align-items-center mb-3">
     <div>
       <h1 class="h4 mb-0 text-secondary-brand">{% if object %}Edit Equipment{% else %}Add Equipment{% endif %}</h1>
       <div class="text-muted small">Track purchases, receipts, and depreciation details</div>
     </div>
-    <a class="btn btn-outline-secondary" href="{% url 'assets:asset_list' %}">Back</a>
+    <a class="btn btn-outline-secondary" href="{% url equipment_namespace|add:":asset_list" %}">Back</a>
   </div>
 
   <form method="post" enctype="multipart/form-data" novalidate>
@@ -101,6 +102,16 @@
             {{ form.purchase_price }}
             {% if form.purchase_price.errors %}<div class="invalid-feedback d-block">{{ form.purchase_price.errors|striptags }}</div>{% endif %}
           </div>
+
+          <fieldset class="col-12 border-top pt-3">
+            <legend class="float-none w-auto h6">Application Visibility</legend>
+            <p class="small text-muted mb-2">MoneyPro: All business equipment is available in MoneyPro.</p>
+            <div class="form-check">
+              {{ form.is_flightplan_equipment }}
+              <label class="form-check-label" for="{{ form.is_flightplan_equipment.id_for_label }}">Include in FlightPlan equipment</label>
+            </div>
+            {{ form.is_flightplan_equipment.errors }}
+          </fieldset>
 
           <!-- Depreciation -->
           <div class="col-12 mt-2">
@@ -208,7 +219,7 @@
         </div>
 
         <div class="d-flex flex-column flex-sm-row justify-content-end gap-2 mt-4">
-          <a class="btn btn-outline-secondary" href="{% url 'assets:asset_list' %}">Cancel</a>
+          <a class="btn btn-outline-secondary" href="{% url equipment_namespace|add:":asset_list" %}">Cancel</a>
           <button class="btn btn-brand" type="submit">
             <i class="fa-solid fa-floppy-disk me-1"></i> Save
           </button>

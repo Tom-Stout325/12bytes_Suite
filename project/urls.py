@@ -6,6 +6,7 @@ from django.contrib import admin
 from django.http import JsonResponse
 from django.urls import include, path
 
+from assets.urls import urlpatterns as equipment_patterns
 from project.views import home
 
 
@@ -25,6 +26,7 @@ urlpatterns = [
     path("", include("ledger.urls")),  # ledger is mounted at root in your project
     path("reports/", include(("reports.urls", "reports"), namespace="reports")),
     path("vehicles/", include(("vehicles.urls", "vehicles"), namespace="vehicles")),
+    path("moneypro/equipment/", include((equipment_patterns, "moneypro_equipment"))),
     path("assets/", include(("assets.urls", "assets"), namespace="assets")),
     path("documents/", include(("documents.urls", "documents"), namespace="documents")),
     path("flightlogs/", include(("flightlogs.urls", "flightlogs"), namespace="flightlogs")),

@@ -26,6 +26,13 @@ class BusinessAdminMixin(admin.ModelAdmin):
         biz = self._user_business(request)
         return qs.filter(business=biz) if biz else qs.none()
 
+    def formfield_for_foreignkey(self, db_field, request, **kwargs):
+        if db_field.name == "asset" and not request.user.is_superuser:
+            kwargs["queryset"] = db_field.remote_field.model.objects.filter(
+                business=self._user_business(request)
+            )
+        return super().formfield_for_foreignkey(db_field, request, **kwargs)
+
     def save_model(self, request, obj, form, change):
         if not change and getattr(obj, "business_id", None) is None and not request.user.is_superuser:
             biz = self._user_business(request)

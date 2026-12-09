@@ -57,6 +57,13 @@
             </div>
           {% endif %}
 
+          {% if transaction.asset_id and transaction.asset.business_id == request.business.id %}
+            <div class="mb-2">
+              <div class="text-muted small">Equipment</div>
+              <a href="{% url 'moneypro_equipment:asset_detail' transaction.asset_id %}">{{ transaction.asset.name }}</a>
+            </div>
+          {% endif %}
+
           {% if transaction.invoice_number %}
             <div class="mb-2">
               <div class="text-muted small">Invoice number</div>

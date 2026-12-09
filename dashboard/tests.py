@@ -180,4 +180,5 @@ class DashboardHomeTests(TestCase):
         self.assertContains(response, "Airspace Management")
         self.assertContains(response, "August 2026")
         self.assertContains(response, "Equipment")
-        self.assertContains(response, "Active Equipment")
+        self.assertContains(response, "Active Business Equipment")
+        self.assertContains(response, f'href="{reverse("moneypro_equipment:asset_list")}"')

@@ -10,7 +10,7 @@ class AssetTypeForm(forms.ModelForm):
         model = AssetType
         fields = ["name", "is_active", "sort_order"]
         widgets = {
-            "name": forms.TextInput(attrs={"class": "form-control", "placeholder": "e.g., Drone, Controller"}),
+            "name": forms.TextInput(attrs={"class": "form-control", "placeholder": "e.g., Camera, Travel Trailer"}),
             "is_active": forms.CheckboxInput(attrs={"class": "form-check-input"}),
             "sort_order": forms.NumberInput(attrs={"class": "form-control", "min": "0"}),
         }
@@ -27,6 +27,7 @@ class AssetForm(forms.ModelForm):
             "serial_number",
             "faa_registration",
             "is_active",
+            "is_flightplan_equipment",
             "purchase_date",
             "placed_in_service_date",
             "purchase_price",
@@ -46,6 +47,7 @@ class AssetForm(forms.ModelForm):
             "serial_number": forms.TextInput(attrs={"class": "form-control"}),
             "faa_registration": forms.TextInput(attrs={"class": "form-control"}),
             "is_active": forms.CheckboxInput(attrs={"class": "form-check-input"}),
+            "is_flightplan_equipment": forms.CheckboxInput(attrs={"class": "form-check-input"}),
             "purchase_date": forms.DateInput(attrs={"class": "form-control", "type": "date"}),
             "placed_in_service_date": forms.DateInput(attrs={"class": "form-control", "type": "date"}),
             "purchase_price": forms.NumberInput(attrs={"class": "form-control", "step": "0.01"}),
@@ -61,7 +63,12 @@ class AssetForm(forms.ModelForm):
 
     def __init__(self, *args, **kwargs):
         business = kwargs.pop("business", None)
+        general_equipment = kwargs.pop("general_equipment", False)
         super().__init__(*args, **kwargs)
+
+        if general_equipment:
+            for field in ("name", "manufacturer", "model"):
+                self.fields[field].widget.attrs.pop("placeholder", None)
 
         if business is not None:
             self.instance.business = business

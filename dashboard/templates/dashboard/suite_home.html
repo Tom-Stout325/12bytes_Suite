@@ -113,10 +113,10 @@
     <span class="suite-open-link">Open <i class="fa-solid fa-arrow-right ms-1"></i></span>
   </a>
 
-  <a class="suite-app-card" href="{% url 'assets:asset_list' %}">
+  <a class="suite-app-card" href="{% url 'moneypro_equipment:asset_list' %}">
     <span class="suite-app-icon suite-gradient-slate"><i class="fa-solid fa-boxes-stacked"></i></span>
     <span class="suite-app-title">Equipment</span>
-    <span class="suite-app-text">Track drones, controllers, batteries and equipment.</span>
+    <span class="suite-app-text">Manage business equipment and linked expenses.</span>
     <span class="suite-open-link">Open <i class="fa-solid fa-arrow-right ms-1"></i></span>
   </a>
 
@@ -168,7 +168,7 @@
         <div class="d-flex justify-content-between"><span>Flights (MTD)</span><strong class="text-success">{{ flights_mtd|intcomma }}</strong></div>
         <div class="d-flex justify-content-between"><span>Active Ops Plans</span><strong>{{ active_jobs|intcomma }}</strong></div>
         <div class="d-flex justify-content-between"><span>Open Invoices</span><strong class="text-warning">{{ open_invoices|intcomma }}</strong></div>
-        <div class="d-flex justify-content-between"><span>Active Equipment</span><strong>{{ active_assets|intcomma }}</strong></div>
+        <div class="d-flex justify-content-between"><span>Active Business Equipment</span><strong>{{ active_assets|intcomma }}</strong></div>
       </div>
     </div>
   </div>
