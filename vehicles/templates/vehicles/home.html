@@ -31,7 +31,7 @@
     <article class="vehicle-kpi-card"><div class="label">Business miles</div><div class="value">{{ ytd_business_miles|floatformat:1|intcomma }}</div><div class="note">Logged business mileage for {{ year }}</div></article>
     <article class="vehicle-kpi-card"><div class="label">Other miles</div><div class="value">{{ ytd_other_miles|floatformat:1|intcomma }}</div><div class="note">Annual total minus business</div></article>
     <article class="vehicle-kpi-card"><div class="label">Annual total</div><div class="value">{{ ytd_total_miles|floatformat:1|intcomma }}</div><div class="note">Based on annual start and end odometer</div></article>
-    <article class="vehicle-kpi-card"><div class="label">Deduction value</div><div class="value money">${{ ytd_deduction_total|floatformat:2|intcomma }}</div><div class="note">Standard mileage or actual, by record setting</div></article>
+    <article class="vehicle-kpi-card"><div class="label">Allowable vehicle deductions</div><div class="value money">${{ ytd_deduction_total|floatformat:2|intcomma }}</div><div class="note">{% if tax_provisional %}Provisional · review annual settings and expenses{% else %}Based on confirmed annual methods{% endif %}</div></article>
   </section>
 
   <div class="row g-3 mb-3">
@@ -88,10 +88,10 @@
                 <div class="metric"><span>Business</span><strong>{{ card.summary.business_miles|floatformat:1|intcomma }}</strong></div>
                 <div class="metric"><span>Other</span><strong>{{ card.summary.other_miles|default:0|floatformat:1|intcomma }}</strong></div>
                 <div class="metric"><span>Business use</span><strong>{% if card.summary.business_use_pct is not None %}{{ card.summary.business_use_pct|floatformat:2 }}%{% else %}—{% endif %}</strong></div>
-                <div class="metric"><span>Deduction</span><strong>${{ card.summary.deduction_amount|default:0|floatformat:2|intcomma }}</strong></div>
-                <div class="metric"><span>Actual expenses</span><strong>${{ card.summary.actual_expenses_total|floatformat:2|intcomma }}</strong></div>
+                <div class="metric"><span>Allowable deduction</span><strong>{% if card.summary.deduction_amount is None %}Pending review{% else %}${{ card.summary.deduction_amount|floatformat:2|intcomma }}{% endif %}</strong></div>
+                <div class="metric"><span>Recorded expenses</span><strong>${{ card.summary.actual_expenses_total|floatformat:2|intcomma }}</strong></div>
                 <div class="metric"><span>Interest</span><strong>${{ card.summary.effective_annual_interest_paid|floatformat:2|intcomma }}</strong></div>
-                <div class="metric"><span>Business interest</span><strong>${{ card.summary.business_interest_amount|floatformat:2|intcomma }}</strong></div>
+                <div class="metric"><span>Allowable interest</span><strong>{% if card.summary.business_interest_amount is None %}Pending review{% else %}${{ card.summary.business_interest_amount|floatformat:2|intcomma }}{% endif %}</strong></div>
               </div>
               <div class="d-flex flex-wrap gap-2 mt-3">{% for warning in card.summary.warnings %}<span class="badge rounded-pill text-bg-warning">{{ warning }}</span>{% empty %}<span class="badge rounded-pill text-bg-light">Looks good</span>{% endfor %}</div>
               {% else %}

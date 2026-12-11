@@ -11,6 +11,7 @@ urlpatterns = [
     path("list/", views.VehicleListView.as_view(), name="vehicle_list"),
     path("add/", views.VehicleCreateView.as_view(), name="vehicle_add"),
     path("<int:pk>/", views.VehicleDetailView.as_view(), name="vehicle_detail"),
+    path("<int:pk>/equipment/<str:action>/", views.VehicleEquipmentView.as_view(), name="vehicle_equipment"),
     path("<int:pk>/edit/", views.VehicleUpdateView.as_view(), name="vehicle_edit"),
     path("<int:pk>/delete/", views.VehicleDeleteView.as_view(), name="vehicle_delete"),
     path("<int:pk>/archive/", views.vehicle_archive, name="vehicle_archive"),

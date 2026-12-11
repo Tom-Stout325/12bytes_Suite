@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 import json
-from datetime import date
+from datetime import date, timedelta
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
-from django.db.models import Case, DecimalField, F, Sum, Value, When
+from django.db.models import Case, DecimalField, Sum, Value, When
 from django.db.models.functions import TruncMonth
 from django.http import Http404, JsonResponse
 from django.shortcuts import redirect, render
@@ -12,6 +12,7 @@ from django.utils import timezone
 from django.views.decorators.http import require_GET, require_POST
 from django.core.management import call_command
 from core.models import BackupLog, BusinessMembership
+from assets.permissions import MANAGEMENT_ROLES, require_equipment_role
 from core.business_backup_exports import (
     business_backup_table_specs,
     csv_response_for_table,
@@ -20,6 +21,7 @@ from core.business_backup_exports import (
     workbook_response_for_business,
 )
 from core.business_backup_storage import backup_download_url, cleanup_old_business_backups, create_business_backup
+from ledger.reporting_treatment import SIGNED, book_postings
 from ledger.models import Transaction, Category, SubCategory
 from invoices.models import Invoice
 from ledger.services import seed_schedule_c_defaults
@@ -30,15 +32,6 @@ from django.db import transaction
 from django.utils.text import slugify
 
 
-
-
-def _signed_amount_expr():
-    """ORM expression: refunds become negative amounts."""
-    return Case(
-        When(is_refund=True, then=-F("amount")),
-        default=F("amount"),
-        output_field=DecimalField(max_digits=12, decimal_places=2),
-    )
 
 
 def _first_day_n_months_ago(anchor: date, months_back: int) -> date:
@@ -73,17 +66,17 @@ def _period_from_params(*, today: date, mode: str, year: int | None) -> tuple[da
 
 
 def _dashboard_payload(*, business, start_date: date, end_date: date) -> dict:
-    signed_amount = _signed_amount_expr()
+    signed_amount = SIGNED
 
-    base_qs = Transaction.objects.filter(business=business, date__gte=start_date, date__lte=end_date)
+    base_qs = book_postings(business=business, date_from=start_date, date_to=end_date)
 
     income_total = (
-        base_qs.filter(trans_type=Transaction.TransactionType.INCOME)
+        base_qs.filter(book_side=Transaction.TransactionType.INCOME)
         .aggregate(total=Sum(signed_amount))["total"]
         or 0
     )
     expense_total = (
-        base_qs.filter(trans_type=Transaction.TransactionType.EXPENSE)
+        base_qs.filter(book_side=Transaction.TransactionType.EXPENSE)
         .aggregate(total=Sum(signed_amount))["total"]
         or 0
     )
@@ -95,14 +88,14 @@ def _dashboard_payload(*, business, start_date: date, end_date: date) -> dict:
         .annotate(
             income=Sum(
                 Case(
-                    When(trans_type=Transaction.TransactionType.INCOME, then=signed_amount),
+                    When(book_side=Transaction.TransactionType.INCOME, then=signed_amount),
                     default=Value(0),
                     output_field=DecimalField(max_digits=12, decimal_places=2),
                 )
             ),
             expenses=Sum(
                 Case(
-                    When(trans_type=Transaction.TransactionType.EXPENSE, then=signed_amount),
+                    When(book_side=Transaction.TransactionType.EXPENSE, then=signed_amount),
                     default=Value(0),
                     output_field=DecimalField(max_digits=12, decimal_places=2),
                 )
@@ -127,7 +120,7 @@ def _dashboard_payload(*, business, start_date: date, end_date: date) -> dict:
     # Breakdown (top subcategories + Other) for the selected period
     def _breakdown(trans_type: str, top_n: int = 6) -> tuple[list[str], list[float]]:
         qs = (
-            base_qs.filter(trans_type=trans_type)
+            base_qs.filter(book_side=trans_type)
             .values("subcategory__name")
             .annotate(total=Sum(signed_amount))
             .order_by("-total")
@@ -274,21 +267,11 @@ def dashboard_home(request):
     )
 
     today = timezone.localdate()
-    monthly_transactions = Transaction.objects.filter(
-        business=business,
-        date__year=today.year,
-        date__month=today.month,
-    )
-    monthly_income = (
-        monthly_transactions.filter(trans_type=Transaction.TransactionType.INCOME)
-        .aggregate(total=Sum(_signed_amount_expr()))["total"]
-        or 0
-    )
-    monthly_expenses = (
-        monthly_transactions.filter(trans_type=Transaction.TransactionType.EXPENSE)
-        .aggregate(total=Sum(_signed_amount_expr()))["total"]
-        or 0
-    )
+    month_start = today.replace(day=1)
+    month_end = date(today.year + (today.month == 12), today.month % 12 + 1, 1) - timedelta(days=1)
+    monthly_transactions = book_postings(business=business, date_from=month_start, date_to=month_end)
+    monthly_income = monthly_transactions.filter(book_side="income").aggregate(total=Sum(SIGNED))["total"] or 0
+    monthly_expenses = monthly_transactions.filter(book_side="expense").aggregate(total=Sum(SIGNED))["total"] or 0
 
     monthly_flights = FlightLog.objects.filter(
         business=business,
@@ -339,6 +322,7 @@ def dashboard_home(request):
 @login_required
 @require_GET
 def business_backup_admin(request):
+    require_equipment_role(request, MANAGEMENT_ROLES)
     gate = _onboarding_gate_or_redirect(request)
     if gate:
         return gate
@@ -375,6 +359,7 @@ def business_backup_admin(request):
 @login_required
 @require_GET
 def business_backup_table_csv(request, table_slug: str):
+    require_equipment_role(request, MANAGEMENT_ROLES)
     gate = _onboarding_gate_or_redirect(request)
     if gate:
         return gate
@@ -390,6 +375,7 @@ def business_backup_table_csv(request, table_slug: str):
 @login_required
 @require_GET
 def business_backup_all_xlsx(request):
+    require_equipment_role(request, MANAGEMENT_ROLES)
     gate = _onboarding_gate_or_redirect(request)
     if gate:
         return gate
@@ -408,6 +394,7 @@ def business_backup_all_xlsx(request):
 @login_required
 @require_POST
 def business_backup_send_to_s3(request):
+    require_equipment_role(request, MANAGEMENT_ROLES)
     gate = _onboarding_gate_or_redirect(request)
     if gate:
         return gate
@@ -433,6 +420,7 @@ def business_backup_send_to_s3(request):
 @login_required
 @require_POST
 def business_backup_cleanup(request):
+    require_equipment_role(request, MANAGEMENT_ROLES)
     gate = _onboarding_gate_or_redirect(request)
     if gate:
         return gate

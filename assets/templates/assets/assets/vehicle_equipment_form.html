@@ -1,0 +1,38 @@
+{% extends "index.html" %}
+{% block title %}Vehicle equipment | MoneyPro{% endblock %}
+{% block content %}
+<div class="container-fluid px-2 px-md-3 py-3">
+  <a href="{% url 'vehicles:vehicle_detail' vehicle.pk %}" class="btn btn-outline-secondary mb-3">Back to vehicle</a>
+  <section class="card card-body shadow-sm">
+    <h1 class="h4">{% if action == "link" %}Link existing equipment{% elif action == "register" %}Register vehicle as equipment{% else %}Unlink vehicle and equipment{% endif %}</h1>
+    <p class="fw-semibold mb-1">{{ vehicle.label }}</p>
+    <p class="text-muted">
+      {% if action == "link" %}
+        Choose the equipment record for this same vehicle. Verify its model year, plate and VIN before linking.
+      {% elif action == "register" %}
+        Enter the recorded purchase details. Registration creates an equipment record without a Ledger entry or a separate depreciation election.
+      {% else %}
+        Both records and their history will be retained. Equipment will keep the vehicle's current model year and plate.
+      {% endif %}
+    </p>
+    {% if action == "link" %}
+      <dl class="row small">
+        <dt class="col-sm-4">Vehicle model year</dt><dd class="col-sm-8">{{ vehicle.year|default_if_none:"Unspecified" }}</dd>
+        <dt class="col-sm-4">Vehicle plate</dt><dd class="col-sm-8">{{ vehicle.plate|default:"Unspecified" }}</dd>
+        <dt class="col-sm-4">Vehicle VIN suffix</dt><dd class="col-sm-8">{{ vehicle.vin_last6|default:"Unspecified" }}</dd>
+      </dl>
+    {% endif %}
+    <form method="post" class="row g-3">
+      {% csrf_token %}
+      {% if form.non_field_errors %}<div class="alert alert-danger">{{ form.non_field_errors }}</div>{% endif %}
+      {% for field in form.hidden_fields %}{{ field }}{{ field.errors }}{% endfor %}
+      {% for field in form.visible_fields %}
+        <div class="col-12 col-md-6">
+          {% include "assets/assets/_equipment_field.html" with field=field %}
+        </div>
+      {% endfor %}
+      <div class="col-12"><button class="btn btn-brand">{% if action == "link" %}Link equipment{% elif action == "register" %}Register equipment{% else %}Unlink equipment{% endif %}</button></div>
+    </form>
+  </section>
+</div>
+{% endblock %}

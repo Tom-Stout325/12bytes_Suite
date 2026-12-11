@@ -8,17 +8,25 @@ from django.apps import apps
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.mixins import LoginRequiredMixin
+from django.core.exceptions import ValidationError
+from django.db import transaction
 from django.db.models import Max, Sum
-from django.http import HttpRequest, HttpResponse
+from django.db.models.deletion import ProtectedError
+from django.http import Http404, HttpRequest, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse, reverse_lazy
 from django.utils import timezone
+from django.utils.functional import cached_property
 from django.views.decorators.http import require_POST
-from django.views.generic import CreateView, DeleteView, DetailView, ListView, TemplateView, UpdateView
+from django.views.generic import CreateView, DeleteView, DetailView, FormView, ListView, TemplateView, UpdateView
 
+from assets.forms import VehicleEquipmentLinkForm, VehicleEquipmentRegisterForm, VehicleEquipmentUnlinkForm
+from assets.permissions import EDIT_ROLES, MANAGEMENT_ROLES, EquipmentWriteMixin, equipment_role, require_equipment_role
+from assets.vehicle_integration import change_vehicle_equipment
+from ledger.equipment import lock_equipment_business
 from vehicles.forms import QuickMileageForm, VehicleForm, VehicleMilesForm, VehicleYearForm
 from vehicles.models import Vehicle, VehicleMiles, VehicleYear
-from vehicles.queries import get_yearly_mileage_summary
+from vehicles.queries import get_yearly_mileage_summaries, get_yearly_mileage_summary
 
 ZERO_TENTH = Decimal("0.0")
 ZERO_CENTS = Decimal("0.00")
@@ -71,16 +79,6 @@ def _expense_transactions_for_vehicle(*, business, vehicle: Vehicle, year: int):
     return list(qs.select_related("subcategory", "category", "contact", "job").order_by("-date", "-id")[:50])
 
 
-def _snapshot_for_vehicle_year(vy: VehicleYear | None):
-    if not vy:
-        return None
-    return {
-        "object": vy,
-        "summary": get_yearly_mileage_summary(business=vy.business, vehicle_id=vy.vehicle_id, year=vy.year),
-        "alerts": vy.missing_data_flags,
-    }
-
-
 def _build_dashboard_cards(*, business, year: int):
     cards = []
     alerts: list[dict] = []
@@ -89,12 +87,13 @@ def _build_dashboard_cards(*, business, year: int):
         vy.vehicle_id: vy
         for vy in VehicleYear.objects.filter(business=business, year=year).select_related("vehicle")
     }
+    summaries = get_yearly_mileage_summaries(business=business, year=year)
     for vehicle in vehicles:
         vy = year_map.get(vehicle.id)
         if vy:
-            summary = get_yearly_mileage_summary(business=business, vehicle_id=vehicle.id, year=year)
+            summary = summaries[vehicle.id]
             cards.append({"vehicle": vehicle, "vehicle_year": vy, "summary": summary})
-            for flag in vy.missing_data_flags:
+            for flag in summary.warnings:
                 alerts.append({"vehicle": vehicle, "message": flag})
         else:
             cards.append({"vehicle": vehicle, "vehicle_year": None, "summary": None})
@@ -131,6 +130,7 @@ class VehiclesHomeView(LoginRequiredMixin, TemplateView):
             "ytd_other_miles": total_other,
             "ytd_total_miles": total_miles,
             "ytd_deduction_total": total_deduction,
+            "tax_provisional": bool(alerts),
             "ytd_actual_expenses_total": total_actual_expenses,
             "recent_miles": VehicleMiles.objects.filter(business=business, date__year=year).select_related("vehicle", "job", "invoice").order_by("-date", "-id")[:8],
             "quick_mileage_form": QuickMileageForm(business=business),
@@ -154,11 +154,12 @@ class VehicleListView(LoginRequiredMixin, ListView):
         ctx["year"] = year
         ctx["year_choices"] = _year_choices()
         year_map = {vy.vehicle_id: vy for vy in VehicleYear.objects.filter(business=self.request.business, year=year)}
+        summaries = get_yearly_mileage_summaries(business=self.request.business, year=year)
         ctx["vehicle_rows"] = [
             {
                 "vehicle": vehicle,
                 "vehicle_year": year_map.get(vehicle.id),
-                "summary": get_yearly_mileage_summary(business=self.request.business, vehicle_id=vehicle.id, year=year) if year_map.get(vehicle.id) else None,
+                "summary": summaries.get(vehicle.id),
             }
             for vehicle in ctx["vehicles"]
         ]
@@ -189,9 +190,10 @@ class VehicleDetailView(LoginRequiredMixin, DetailView):
         ctx.update({
             "year": year,
             "year_choices": _year_choices(),
+            "can_edit_equipment": equipment_role(self.request) in EDIT_ROLES,
             "vehicle_year": vy,
             "summary": summary,
-            "alerts": vy.missing_data_flags if vy else [f"Missing {year} annual vehicle record"],
+            "alerts": summary.warnings if summary else [f"Missing {year} annual vehicle record"],
             "miles_entries": miles_qs[:25],
             "all_miles_count": miles_qs.count(),
             "odometer_today": latest_end,
@@ -206,7 +208,7 @@ class VehicleDetailView(LoginRequiredMixin, DetailView):
         return ctx
 
 
-class VehicleCreateView(LoginRequiredMixin, CreateView):
+class VehicleCreateView(LoginRequiredMixin, EquipmentWriteMixin, CreateView):
     model = Vehicle
     form_class = VehicleForm
     template_name = "vehicles/vehicle_form.html"
@@ -227,7 +229,7 @@ class VehicleCreateView(LoginRequiredMixin, CreateView):
         return redirect(self.get_success_url())
 
 
-class VehicleUpdateView(LoginRequiredMixin, UpdateView):
+class VehicleUpdateView(LoginRequiredMixin, EquipmentWriteMixin, UpdateView):
     model = Vehicle
     form_class = VehicleForm
     template_name = "vehicles/vehicle_form.html"
@@ -236,13 +238,20 @@ class VehicleUpdateView(LoginRequiredMixin, UpdateView):
     def get_queryset(self):
         return Vehicle.objects.filter(business=self.request.business)
 
+    @transaction.atomic
+    def post(self, request, *args, **kwargs):
+        lock_equipment_business(request.business)
+        if self.get_object().asset_id:
+            require_equipment_role(request)
+        return super().post(request, *args, **kwargs)
+
     def form_valid(self, form):
         form.instance.business = self.request.business
         messages.success(self.request, "Vehicle updated.")
         return super().form_valid(form)
 
 
-class VehicleDeleteView(LoginRequiredMixin, DeleteView):
+class VehicleDeleteView(LoginRequiredMixin, EquipmentWriteMixin, DeleteView):
     model = Vehicle
     template_name = "vehicles/vehicle_confirm_delete.html"
     success_url = reverse_lazy("vehicles:vehicle_list")
@@ -250,10 +259,22 @@ class VehicleDeleteView(LoginRequiredMixin, DeleteView):
     def get_queryset(self):
         return Vehicle.objects.filter(business=self.request.business)
 
+    @transaction.atomic
+    def post(self, request, *args, **kwargs):
+        lock_equipment_business(request.business)
+        vehicle = self.get_object()
+        try:
+            with transaction.atomic():
+                return super().post(request, *args, **kwargs)
+        except ProtectedError:
+            messages.error(request, "Unlink this vehicle from equipment and resolve protected history before deleting it.")
+            return redirect("vehicles:vehicle_detail", pk=vehicle.pk)
+
 
 @login_required
 @require_POST
 def vehicle_archive(request: HttpRequest, pk: int) -> HttpResponse:
+    require_equipment_role(request)
     vehicle = get_object_or_404(Vehicle, pk=pk, business=request.business)
     vehicle.is_active = False
     vehicle.save(update_fields=["is_active"])
@@ -264,6 +285,7 @@ def vehicle_archive(request: HttpRequest, pk: int) -> HttpResponse:
 @login_required
 @require_POST
 def vehicle_unarchive(request: HttpRequest, pk: int) -> HttpResponse:
+    require_equipment_role(request)
     vehicle = get_object_or_404(Vehicle, pk=pk, business=request.business)
     vehicle.is_active = True
     vehicle.save(update_fields=["is_active"])
@@ -284,14 +306,13 @@ class VehicleYearListView(LoginRequiredMixin, ListView):
     def get_context_data(self, **kwargs):
         ctx = super().get_context_data(**kwargs)
         year = _parse_year(self.request.GET.get("year"))
-        rows = []
-        for r in ctx["vehicle_years"]:
-            rows.append({"object": r, "summary": get_yearly_mileage_summary(business=self.request.business, vehicle_id=r.vehicle_id, year=r.year)})
+        summaries = get_yearly_mileage_summaries(business=self.request.business, year=year)
+        rows = [{"object": row, "summary": summaries[row.vehicle_id]} for row in ctx["vehicle_years"]]
         ctx.update({"year": year, "year_choices": _year_choices(), "rows": rows})
         return ctx
 
 
-class VehicleYearCreateView(LoginRequiredMixin, CreateView):
+class VehicleYearCreateView(LoginRequiredMixin, EquipmentWriteMixin, CreateView):
     model = VehicleYear
     form_class = VehicleYearForm
     template_name = "vehicles/vehicle_year_form.html"
@@ -300,6 +321,7 @@ class VehicleYearCreateView(LoginRequiredMixin, CreateView):
     def get_form_kwargs(self):
         kwargs = super().get_form_kwargs()
         kwargs["business"] = self.request.business
+        kwargs["can_manage_tax"] = equipment_role(self.request) in MANAGEMENT_ROLES
         return kwargs
 
     def get_initial(self):
@@ -330,7 +352,12 @@ class VehicleYearCreateView(LoginRequiredMixin, CreateView):
         return redirect(self.get_success_url() + f"?year={self.object.year}")
 
 
-class VehicleYearUpdateView(LoginRequiredMixin, UpdateView):
+class VehicleYearUpdateView(LoginRequiredMixin, EquipmentWriteMixin, UpdateView):
+    @transaction.atomic
+    def post(self, request, *args, **kwargs):
+        lock_equipment_business(request.business)
+        return super().post(request, *args, **kwargs)
+
     model = VehicleYear
     form_class = VehicleYearForm
     template_name = "vehicles/vehicle_year_form.html"
@@ -342,6 +369,7 @@ class VehicleYearUpdateView(LoginRequiredMixin, UpdateView):
     def get_form_kwargs(self):
         kwargs = super().get_form_kwargs()
         kwargs["business"] = self.request.business
+        kwargs["can_manage_tax"] = equipment_role(self.request) in MANAGEMENT_ROLES
         return kwargs
 
     def get_context_data(self, **kwargs):
@@ -361,7 +389,8 @@ class VehicleYearUpdateView(LoginRequiredMixin, UpdateView):
         return reverse("vehicles:vehicle_detail", args=[self.object.vehicle_id]) + f"?year={self.object.year}"
 
 
-class VehicleYearDeleteView(LoginRequiredMixin, DeleteView):
+class VehicleYearDeleteView(LoginRequiredMixin, EquipmentWriteMixin, DeleteView):
+    equipment_roles = MANAGEMENT_ROLES
     model = VehicleYear
     template_name = "vehicles/vehicle_year_confirm_delete.html"
     success_url = reverse_lazy("vehicles:vehicle_year_list")
@@ -410,7 +439,7 @@ class VehicleMilesListView(LoginRequiredMixin, ListView):
         return ctx
 
 
-class VehicleMilesCreateView(LoginRequiredMixin, CreateView):
+class VehicleMilesCreateView(LoginRequiredMixin, EquipmentWriteMixin, CreateView):
     model = VehicleMiles
     form_class = VehicleMilesForm
     template_name = "vehicles/vehicle_miles_form.html"
@@ -436,7 +465,7 @@ class VehicleMilesCreateView(LoginRequiredMixin, CreateView):
         return redirect(reverse("vehicles:vehicle_detail", args=[self.object.vehicle_id]) + f"?year={self.object.date.year}")
 
 
-class VehicleMilesUpdateView(LoginRequiredMixin, UpdateView):
+class VehicleMilesUpdateView(LoginRequiredMixin, EquipmentWriteMixin, UpdateView):
     model = VehicleMiles
     form_class = VehicleMilesForm
     template_name = "vehicles/vehicle_miles_form.html"
@@ -459,7 +488,7 @@ class VehicleMilesUpdateView(LoginRequiredMixin, UpdateView):
         return reverse("vehicles:vehicle_detail", args=[self.object.vehicle_id]) + f"?year={self.object.date.year}"
 
 
-class VehicleMilesDeleteView(LoginRequiredMixin, DeleteView):
+class VehicleMilesDeleteView(LoginRequiredMixin, EquipmentWriteMixin, DeleteView):
     model = VehicleMiles
     template_name = "vehicles/vehicle_miles_confirm_delete.html"
     success_url = reverse_lazy("vehicles:vehicle_miles_list")
@@ -471,6 +500,7 @@ class VehicleMilesDeleteView(LoginRequiredMixin, DeleteView):
 @login_required
 @require_POST
 def quick_mileage_add(request: HttpRequest) -> HttpResponse:
+    require_equipment_role(request)
     form = QuickMileageForm(request.POST, business=request.business)
     if form.is_valid():
         entry = form.save(commit=False)
@@ -481,3 +511,54 @@ def quick_mileage_add(request: HttpRequest) -> HttpResponse:
         return redirect(request.POST.get("next") or reverse("vehicles:vehicle_detail", args=[entry.vehicle_id]) + f"?year={entry.date.year}")
     messages.error(request, "Please correct the quick mileage form.")
     return render(request, "vehicles/quick_mileage_error.html", {"form": form}, status=400)
+
+
+class VehicleEquipmentView(LoginRequiredMixin, EquipmentWriteMixin, FormView):
+    template_name = "assets/assets/vehicle_equipment_form.html"
+    forms = {
+        "link": VehicleEquipmentLinkForm,
+        "register": VehicleEquipmentRegisterForm,
+        "unlink": VehicleEquipmentUnlinkForm,
+    }
+
+    def get_form_class(self):
+        form_class = self.forms.get(self.kwargs["action"])
+        if form_class is None:
+            raise Http404
+        return form_class
+
+    @cached_property
+    def vehicle(self):
+        return get_object_or_404(Vehicle, business=self.request.business, pk=self.kwargs["pk"])
+
+    def get_form_kwargs(self):
+        kwargs = super().get_form_kwargs()
+        if self.kwargs["action"] != "unlink":
+            kwargs["business"] = self.request.business
+        return kwargs
+
+    def get_initial(self):
+        return {"asset_id": self.vehicle.asset_id, "purchase_date": self.vehicle.in_service_date}
+
+    def get_context_data(self, **kwargs):
+        return super().get_context_data(vehicle=self.vehicle, action=self.kwargs["action"], **kwargs)
+
+    def form_valid(self, form):
+        action = self.kwargs["action"]
+        if action == "register":
+            change = {"new_asset": form.save(commit=False)}
+        elif action == "link":
+            change = {"asset_id": form.cleaned_data["asset"].pk}
+        else:
+            change = {"unlink_asset_id": form.cleaned_data["asset_id"]}
+        try:
+            asset = change_vehicle_equipment(
+                business=self.request.business, vehicle_id=self.vehicle.pk, **change,
+            )
+        except ValidationError as error:
+            form.add_error(None, ValidationError(error.messages))
+            return self.form_invalid(form)
+        messages.success(self.request, "Vehicle and equipment unlinked." if action == "unlink" else "Vehicle linked to equipment.")
+        if action == "unlink":
+            return redirect("vehicles:vehicle_detail", pk=self.vehicle.pk)
+        return redirect("moneypro_equipment:asset_detail", pk=asset.pk)

@@ -8,10 +8,12 @@ from django.db.models import Q
 
 from assets.models import Asset
 from ledger.models import Transaction
-from vehicles.models import VehicleMiles, VehicleYear
+from vehicles.models import Vehicle, VehicleMiles, VehicleYear
+from vehicles.tax_calculation import ZERO
 
 from .profit_loss import build_profit_loss_single
-from .schedule_c import build_schedule_c_lines
+from .schedule_c import build_schedule_c_report
+from .vehicle_tax_review import report_review_rows, summarize_review
 
 
 @dataclass(frozen=True)
@@ -27,7 +29,8 @@ def is_truthy(value: str | None) -> bool:
 def selected_year(request) -> int:
     today = date.today()
     try:
-        return int(request.GET.get("year") or today.year)
+        year = int(request.GET.get("year") or today.year)
+        return year if 1900 <= year <= 9998 else today.year
     except (TypeError, ValueError):
         return today.year
 
@@ -63,53 +66,31 @@ def _company_context(request) -> dict:
     }
 
 
-def _vehicle_year_rows(*, business, year: int):
-    rows = (
-        VehicleYear.objects.filter(business=business, year=year)
-        .select_related("vehicle")
-        .order_by("vehicle__label")
-    )
-
-    summary_rows: list[dict] = []
-    total_business_miles = Decimal("0.0")
-    total_standard_deduction = Decimal("0.00")
-    total_actual_expenses = Decimal("0.00")
-    total_selected_deduction = Decimal("0.00")
-
-    for row in rows:
-        business_miles = row.business_miles or Decimal("0.0")
-        standard_deduction = row.standard_mileage_deduction or Decimal("0.00")
-        actual_expenses = row.actual_expenses_total or Decimal("0.00")
-        deduction_amount = row.deduction_amount or Decimal("0.00")
-
-        summary_rows.append(
-            {
-                "vehicle_year": row,
-                "vehicle": row.vehicle,
-                "warnings": list(row.missing_data_flags),
-                "business_miles": business_miles,
-                "business_use_pct": row.business_use_pct,
-                "standard_deduction": standard_deduction,
-                "actual_expenses": actual_expenses,
-                "deduction_amount": deduction_amount,
-            }
-        )
-
-        total_business_miles += business_miles
-        total_standard_deduction += standard_deduction
-        total_actual_expenses += actual_expenses
-        total_selected_deduction += deduction_amount
-
+def _vehicle_year_rows(*, business, results):
+    vehicles = Vehicle.objects.filter(
+        business=business, pk__in=[result.vehicle_id for result in results if result.vehicle_id],
+    ).in_bulk()
     return {
-        "rows": summary_rows,
-        "total_business_miles": total_business_miles,
-        "total_standard_deduction": total_standard_deduction,
-        "total_actual_expenses": total_actual_expenses,
-        "total_selected_deduction": total_selected_deduction,
+        "rows": [
+            {
+                "vehicle": vehicles.get(result.vehicle_id),
+                "label": "Rental" if result.attribution == "rental" else "Unassigned",
+                "result": result, "warnings": summarize_review(result.review),
+                "method_label": VehicleYear.DeductionMethod(result.method).label if result.method else (
+                    "Standalone rental" if result.attribution == "rental" else "No confirmed annual method"
+                ),
+                "business_use_pct": result.business_use_ratio * 100 if result.business_use_ratio is not None else None,
+            }
+            for result in results
+        ],
+        "total_business_miles": sum((result.business_miles for result in results), ZERO),
+        "total_standard_deduction": sum((result.mileage_deduction or ZERO for result in results), ZERO),
+        "total_actual_expenses": sum((result.recorded_expenses for result in results), ZERO),
+        "total_selected_deduction": sum((result.allowable_expenses for result in results), ZERO),
     }
 
 
-def _section_179_rows(*, business, year: int):
+def legacy_section_179_rows(*, business, year: int):
     qs = (
         Asset.objects.filter(business=business)
         .filter(
@@ -199,43 +180,60 @@ def _mileage_detail_rows(*, business, year: int):
     return {"rows": rows, "total_miles": total_miles}
 
 
-def build_tax_packet_context(request, *, year: int, options: TaxPacketOptions) -> dict:
-    business = getattr(request, "business", None)
+def build_tax_packet_context(request, *, year: int, options: TaxPacketOptions, business=None, schedule=None) -> dict:
+    business = business or getattr(request, "business", None)
     pl = build_profit_loss_single(business=business, year=year)
-    schedule_lines, schedule_total = build_schedule_c_lines(business=business, year=year, mode="tax")
-    vehicle_summary = _vehicle_year_rows(business=business, year=year)
-    section_179 = _section_179_rows(business=business, year=year)
+    schedule = schedule if schedule is not None else build_schedule_c_report(business=business, year=year)
+    vehicle_summary = _vehicle_year_rows(business=business, results=schedule.vehicles)
+    capital = schedule.capital
+    section_179 = {
+        "rows": capital.rows if capital else [],
+        "total_section_179": sum((row["section_179_amount"] for row in capital.rows), ZERO) if capital else ZERO,
+        "allowed": capital.allowable_amount if capital else ZERO,
+        "total_allowable": sum(
+            (row["allowable_amount"] for row in capital.rows if row["allowable_amount"] is not None),
+            ZERO,
+        ) if capital else ZERO,
+    }
+
+    vehicle_book = sum((row.book_visible_expenses for row in schedule.vehicles), ZERO)
+    vehicle_tax = vehicle_summary["total_selected_deduction"]
+    mileage = vehicle_summary["total_standard_deduction"]
+    actual = sum((row.eligible_actual_expenses for row in schedule.vehicles), ZERO)
+    separate = vehicle_tax - mileage - actual
+    tax_revenue = schedule.net_revenue if schedule.net_revenue is not None else ZERO
+
+    estimated = tax_revenue - schedule.total
+    reconciliation = (
+        ("Book revenue (net)", pl.net_sales), ("Book expenses", -pl.total_expenses),
+        ("Book net profit", pl.net_profit), ("Tax revenue adjustment", tax_revenue - pl.net_sales),
+        ("Nonvehicle expense adjustment", (pl.total_expenses - vehicle_book) - (schedule.total - vehicle_tax - section_179["allowed"])),
+        ("Vehicle book expenses added back", vehicle_book), ("Standard mileage deductions", -mileage),
+        ("Eligible actual vehicle deductions", -actual), ("Separately eligible vehicle deductions", -separate),
+        ("Reconciled Section 179 in Schedule C", -section_179["allowed"]), ("Estimated taxable business profit", estimated),
+    )
+    review_rows = report_review_rows((schedule,))
+    book_review = pl.review_count
 
     today = date.today()
-    as_of_date = today if year == today.year else date(year, 12, 31)
-
-    transaction_detail_rows = []
-    mileage_detail = {"rows": [], "total_miles": Decimal("0.0")}
-    if options.include_transaction_detail:
-        transaction_detail_rows = _transaction_detail_rows(business=business, year=year)
-    if options.include_mileage_detail:
-        mileage_detail = _mileage_detail_rows(business=business, year=year)
-
-    estimated_taxable_business_income = (
-        pl.net_profit
-        - vehicle_summary["total_selected_deduction"]
-        - section_179["total_section_179"]
-    )
-
-    ctx = {
+    return {
         "selected_year": year,
         "year_choices": year_choices(),
-        "as_of_date": as_of_date,
+        "as_of_date": today if year == today.year else date(year, 12, 31),
         "pl": pl,
-        "schedule_lines": schedule_lines,
-        "schedule_total": schedule_total,
+        "schedule_lines": schedule.lines,
+        "schedule_total": schedule.total,
+        "tax_revenue": tax_revenue,
         "vehicle_summary": vehicle_summary,
         "section_179": section_179,
-        "estimated_taxable_business_income": estimated_taxable_business_income,
+        "book_review": book_review,
+        "tax_review_rows": review_rows,
+        "provisional": bool(review_rows or book_review),
+        "reconciliation": reconciliation,
+        "estimated_taxable_business_income": estimated,
         "include_transaction_detail": options.include_transaction_detail,
         "include_mileage_detail": options.include_mileage_detail,
-        "transaction_detail_rows": transaction_detail_rows,
-        "mileage_detail": mileage_detail,
-        **_company_context(request),
+        "transaction_detail_rows": _transaction_detail_rows(business=business, year=year) if options.include_transaction_detail else [],
+        "mileage_detail": _mileage_detail_rows(business=business, year=year) if options.include_mileage_detail else {"rows": [], "total_miles": ZERO},
+        **(_company_context(request) if request is not None else {}),
     }
-    return ctx

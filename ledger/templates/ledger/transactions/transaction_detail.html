@@ -41,6 +41,15 @@
           <div class="mb-2">
             <div class="text-muted small">Description</div>
             <div class="fw-semibold">{{ transaction.description }}</div>
+            {% if vehicle_tax_summary %}
+              <p class="small mb-1 text-muted">{{ vehicle_tax_summary }}</p>
+            {% endif %}
+            {% if can_review_vehicle_tax %}
+              <a class="small" href="{% url 'ledger:transaction_vehicle_tax' transaction.pk %}">Review vehicle tax classification</a>
+              {% if transaction.trans_type == "journal" %}
+                <a class="small ms-2" href="{% url 'reports:book_posting_review' transaction.pk %}">Review journal reporting</a>
+              {% endif %}
+            {% endif %}
           </div>
 
           {% if transaction.subcategory %}

@@ -185,7 +185,7 @@ class TransactionAssetCreationTests(TestCase):
         self.assertFalse(asset.is_flightplan_equipment)
         self.assertEqual(ledger_transaction.asset_transaction_purpose, Purpose.ACQUISITION)
         self.assertEqual(asset.purchase_date, date(2026, 8, 27))
-        self.assertEqual(asset.placed_in_service_date, date(2026, 8, 27))
+        self.assertIsNone(asset.placed_in_service_date)
         self.assertEqual(asset.purchase_price, Decimal("1299.00"))
 
     def test_normal_non_equipment_expense_does_not_create_asset(self):
@@ -516,7 +516,8 @@ class EquipmentPurposeMigrationTests(TransactionTestCase):
     current = ("ledger", "0009_equipment_purchase_submission")
 
     def test_backfill_retains_associations_without_inferring_purpose(self):
-        self.addCleanup(lambda: MigrationExecutor(connection).migrate([self.current]))
+        latest = MigrationExecutor(connection).loader.graph.leaf_nodes()
+        self.addCleanup(lambda: MigrationExecutor(connection).migrate(latest))
         before = MigrationExecutor(connection).migrate([self.previous]).apps
         business = before.get_model("core", "Business").objects.create(name="Legacy Ledger", slug="legacy-ledger")
         asset_type = before.get_model("assets", "AssetType").objects.create(

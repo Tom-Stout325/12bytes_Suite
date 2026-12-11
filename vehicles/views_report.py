@@ -7,7 +7,7 @@ from django.contrib.auth.mixins import LoginRequiredMixin
 from django.views.generic import TemplateView
 
 from vehicles.models import Vehicle
-from vehicles.queries import get_yearly_mileage_summary
+from vehicles.queries import get_yearly_mileage_summaries
 
 
 class YearlyMileageReportView(LoginRequiredMixin, TemplateView):
@@ -22,13 +22,9 @@ class YearlyMileageReportView(LoginRequiredMixin, TemplateView):
             year = today.year
 
         vehicles = Vehicle.objects.filter(business=self.request.business).order_by("sort_order", "label")
-        summaries = []
-        missing_setup = []
-        for vehicle in vehicles:
-            try:
-                summaries.append(get_yearly_mileage_summary(business=self.request.business, vehicle_id=vehicle.id, year=year))
-            except Exception:
-                missing_setup.append(vehicle)
+        by_vehicle = get_yearly_mileage_summaries(business=self.request.business, year=year)
+        summaries = [by_vehicle[vehicle.id] for vehicle in vehicles if vehicle.id in by_vehicle]
+        missing_setup = [vehicle for vehicle in vehicles if vehicle.id not in by_vehicle]
 
         ctx.update({
             "year": year,

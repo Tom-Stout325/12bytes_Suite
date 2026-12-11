@@ -5,7 +5,8 @@ from django import forms
 from django.contrib import admin
 from django.db.models import QuerySet
 
-from core.models import BusinessMembership
+from assets.permissions import EDIT_ROLES, equipment_role
+from core.models import Business, BusinessMembership
 from .forms import EquipmentPurposeFormMixin
 from .models import Category, Job, Contact, SubCategory, Team, Transaction, RecurringExpense, RecurringExpenseRun
 
@@ -29,10 +30,13 @@ class BusinessAdminMixin(admin.ModelAdmin):
         return qs.filter(business=biz) if biz else qs.none()
 
     def formfield_for_foreignkey(self, db_field, request, **kwargs):
-        if db_field.name == "asset" and not request.user.is_superuser:
-            kwargs["queryset"] = db_field.remote_field.model.objects.filter(
-                business=self._user_business(request)
-            )
+        if not request.user.is_superuser:
+            business = self._user_business(request)
+            model = db_field.remote_field.model
+            if model is Business:
+                kwargs["queryset"] = Business.objects.filter(pk=getattr(business, "pk", None))
+            elif hasattr(model, "business_id"):
+                kwargs["queryset"] = model.objects.filter(business=business)
         return super().formfield_for_foreignkey(db_field, request, **kwargs)
 
     def save_model(self, request, obj, form, change):
@@ -42,15 +46,29 @@ class BusinessAdminMixin(admin.ModelAdmin):
         super().save_model(request, obj, form, change)
 
 
+class LedgerPostingAdmin(BusinessAdminMixin):
+    def can_write(self, request):
+        return request.user.is_superuser or equipment_role(request) in EDIT_ROLES
+
+    def has_add_permission(self, request):
+        return self.can_write(request) and super().has_add_permission(request)
+
+    def has_change_permission(self, request, obj=None):
+        return self.can_write(request) and super().has_change_permission(request, obj)
+
+    def has_delete_permission(self, request, obj=None):
+        return self.can_write(request) and super().has_delete_permission(request, obj)
+
+
 @admin.register(Category)
-class CategoryAdmin(BusinessAdminMixin):
+class CategoryAdmin(LedgerPostingAdmin):
     list_display = ("name", "category_type", "schedule_c_line", "business")
     list_filter = ("category_type", "business")
     search_fields = ("name",)
 
 
 @admin.register(SubCategory)
-class SubCategoryAdmin(BusinessAdminMixin):
+class SubCategoryAdmin(LedgerPostingAdmin):
     list_display = ("name", "category", "deduction_rule", "business")
     list_filter = ("deduction_rule", "business")
     search_fields = ("name", "category__name")
@@ -89,7 +107,7 @@ class EquipmentPurposeAdminForm(EquipmentPurposeFormMixin, forms.ModelForm):
 
 
 @admin.register(Transaction)
-class TransactionAdmin(BusinessAdminMixin):
+class TransactionAdmin(LedgerPostingAdmin):
     form = EquipmentPurposeAdminForm
     list_display = ("date", "description", "amount", "category", "subcategory", "business")
     list_filter = ("category", "business")
@@ -98,7 +116,7 @@ class TransactionAdmin(BusinessAdminMixin):
 
 
 @admin.register(RecurringExpense)
-class RecurringExpenseAdmin(BusinessAdminMixin):
+class RecurringExpenseAdmin(LedgerPostingAdmin):
     form = EquipmentPurposeAdminForm
     list_display = ("name", "amount", "subcategory", "frequency", "next_run_date", "last_run_date", "is_active", "business")
     list_filter = ("frequency", "is_active", "business")

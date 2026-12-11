@@ -1,0 +1,17 @@
+{% load humanize %}
+{% if tax_review_rows %}
+  <div class="alert alert-warning" role="status">
+    <strong>Provisional · tax review required</strong>
+    {% for row in tax_review_rows %}
+      <div>
+        {{ row.year }} · {{ row.summary.issue_count }} review item{{ row.summary.issue_count|pluralize }}
+        · {{ row.summary.transaction_count }} unresolved transaction{{ row.summary.transaction_count|pluralize }}
+        · Signed unresolved amount ${{ row.summary.signed_amount|floatformat:2|intcomma }}
+        {% if not tax_pdf %}· <a href="{% url 'reports:tax_review' %}?year={{ row.year }}">Open Tax Review</a>{% endif %}
+      </div>
+      <ul class="mb-2">
+        {% for reason, count in row.summary.reasons %}<li>{{ reason }} ({{ count }})</li>{% endfor %}
+      </ul>
+    {% endfor %}
+  </div>
+{% endif %}

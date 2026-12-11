@@ -599,7 +599,7 @@
             <span class="section-icon"><i class="fa-solid fa-chart-simple"></i></span>
             <div>
               <h2 class="text-center">Invoice Review</h2>
-              <div class="section-subtitle">Revenue, expenses, and taxable view for this invoice.</div>
+              <div class="section-subtitle">Revenue and expenses linked to this invoice.</div>
             </div>
           </div>
           <button class="btn btn-outline-secondary btn-sm mobile-collapse-toggle mobile-only" type="button" data-bs-toggle="collapse" data-bs-target="#invoiceReviewBody" aria-expanded="true" aria-controls="invoiceReviewBody">
@@ -676,22 +676,22 @@
               <div class="section-title-wrap">
                 <span class="section-icon"><i class="fa-solid fa-receipt"></i></span>
                 <div>
-                  <h3 class="text-success mx-auto text-center">Taxable Amounts</h3>
-                  <div class="section-subtitle">Includes Tax Deductible Expneses.</div>
+                  <h3 class="text-success mx-auto text-center">Legacy invoice worksheet</h3>
+                  <div class="section-subtitle">Preliminary estimates only. Use the annual MoneyPro tax reports for vehicle deductions.</div>
                 </div>
               </div>
             </div>
             <div class="invoice-tax-grid">
               <article class="invoice-kpi-card kpi-tax">
-                <div class="invoice-kpi-label">Taxable income</div>
+                <div class="invoice-kpi-label">Worksheet income</div>
                 <div class="invoice-kpi-value money-counter" data-money-value="{{ taxable_income_total|default:income_total|default:0 }}">${{ taxable_income_total|default:income_total|floatformat:2|intcomma }}</div>
               </article>
               <article class="invoice-kpi-card kpi-tax">
-                <div class="invoice-kpi-label">Taxable expenses</div>
+                <div class="invoice-kpi-label">Worksheet expenses</div>
                 <div class="invoice-kpi-value money-counter" data-money-value="{{ taxable_expense_total|default:expense_total|default:0 }}">${{ taxable_expense_total|default:expense_total|floatformat:2|intcomma }}</div>
               </article>
               <article class="invoice-kpi-card kpi-tax">
-                <div class="invoice-kpi-label">Taxable net</div>
+                <div class="invoice-kpi-label">Worksheet net</div>
                 <div class="invoice-kpi-value money-counter" data-money-value="{{ taxable_net_income|default:net_income|default:0 }}">${{ taxable_net_income|default:net_income|floatformat:2|intcomma }}</div>
               </article>
             </div>
@@ -879,7 +879,7 @@
           <div class="invoice-kpi-value">{{ mileage_total_miles|floatformat:1|intcomma }}</div>
         </article>
         <article class="invoice-kpi-card kpi-tax">
-          <div class="invoice-kpi-label">Mileage value</div>
+          <div class="invoice-kpi-label">Legacy mileage estimate</div>
           <div class="invoice-kpi-value">${{ mileage_deduction_total|default:0|floatformat:2|intcomma }}</div>
         </article>
       </div>

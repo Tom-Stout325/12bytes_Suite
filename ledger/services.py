@@ -376,7 +376,6 @@ def save_transaction_with_optional_asset(*, form, business):
         ledger_transaction.subcategory = subcategory
         asset = form.purchase_equipment.save(commit=False)
         asset.purchase_date = ledger_transaction.date
-        asset.placed_in_service_date = ledger_transaction.date
         asset.purchase_price = ledger_transaction.amount
         asset.full_clean()
         asset.save()

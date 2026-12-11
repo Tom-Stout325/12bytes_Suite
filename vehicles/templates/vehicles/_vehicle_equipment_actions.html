@@ -1,0 +1,14 @@
+{% if vehicle.asset_id or can_edit_equipment %}
+<section class="vehicle-section-card mb-3" aria-labelledby="vehicle-equipment-heading">
+  <h2 class="vehicle-section-title mb-2" id="vehicle-equipment-heading">MoneyPro Equipment</h2>
+  <div class="d-grid d-md-flex gap-2">
+    {% if vehicle.asset_id %}
+      <a class="btn btn-outline-secondary" href="{% url 'moneypro_equipment:asset_detail' vehicle.asset_id %}">View equipment</a>
+      {% if can_edit_equipment %}<a class="btn btn-outline-secondary" href="{% url 'vehicles:vehicle_equipment' vehicle.pk 'unlink' %}">Unlink equipment</a>{% endif %}
+    {% else %}
+      <a class="btn btn-outline-secondary" href="{% url 'vehicles:vehicle_equipment' vehicle.pk 'link' %}">Link existing equipment</a>
+      <a class="btn btn-outline-secondary" href="{% url 'vehicles:vehicle_equipment' vehicle.pk 'register' %}">Register as equipment</a>
+    {% endif %}
+  </div>
+</section>
+{% endif %}

@@ -14,9 +14,9 @@
       <a class="btn btn-outline-secondary" href="{% url equipment_namespace|add:":asset_list" %}">
         <i class="fa-solid fa-arrow-left me-1"></i> Equipment
       </a>
-      <a class="btn btn-brand" href="{% url equipment_namespace|add:":asset_type_create" %}">
+      {% if can_manage_equipment %}<a class="btn btn-brand" href="{% url equipment_namespace|add:":asset_type_create" %}">
         <i class="fa-solid fa-plus me-1"></i> Add type
-      </a>
+      </a>{% endif %}
     </div>
   </div>
 
@@ -46,12 +46,12 @@
                   </td>
                   <td class="text-end">{{ type.sort_order }}</td>
                   <td class="text-end pe-3">
-                    <a class="btn btn-sm btn-outline-secondary" href="{% url equipment_namespace|add:":asset_type_update" type.pk %}" title="Edit">
+                    {% if can_manage_equipment %}<a class="btn btn-sm btn-outline-secondary" href="{% url equipment_namespace|add:":asset_type_update" type.pk %}" title="Edit">
                       <i class="fa-solid fa-pen-to-square"></i>
-                    </a>
-                    <a class="btn btn-sm btn-outline-danger" href="{% url equipment_namespace|add:":asset_type_delete" type.pk %}" title="Delete">
+                    </a>{% endif %}
+                    {% if can_manage_equipment %}<a class="btn btn-sm btn-outline-danger" href="{% url equipment_namespace|add:":asset_type_delete" type.pk %}" title="Delete">
                       <i class="fa-solid fa-trash"></i>
-                    </a>
+                    </a>{% endif %}
                   </td>
                 </tr>
               {% endfor %}
@@ -62,9 +62,9 @@
         <div class="p-4">
           <div class="text-muted">No equipment types yet.</div>
           <div class="mt-2">
-            <a class="btn btn-brand" href="{% url equipment_namespace|add:":asset_type_create" %}">
+            {% if can_manage_equipment %}<a class="btn btn-brand" href="{% url equipment_namespace|add:":asset_type_create" %}">
               <i class="fa-solid fa-plus me-1"></i> Add your first type
-            </a>
+            </a>{% endif %}
           </div>
         </div>
       {% endif %}

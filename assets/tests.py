@@ -694,7 +694,8 @@ class FlightPlanEquipmentMigrationTests(TransactionTestCase):
     current = ("assets", "0008_asset_flightplan_visibility")
 
     def test_backfill_uses_catalog_and_type_evidence_and_preserves_relationships(self):
-        self.addCleanup(lambda: MigrationExecutor(connection).migrate([self.current]))
+        latest = MigrationExecutor(connection).loader.graph.leaf_nodes()
+        self.addCleanup(lambda: MigrationExecutor(connection).migrate(latest))
         before = MigrationExecutor(connection).migrate([self.previous]).apps
         business = before.get_model("core", "Business").objects.create(name="Legacy", slug="legacy")
         old_asset = before.get_model("assets", "Asset")

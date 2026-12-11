@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import json
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
@@ -57,11 +58,13 @@ def _format_value(value: Any) -> str:
     if isinstance(value, datetime):
         if timezone.is_aware(value):
             value = timezone.localtime(value)
-        return value.isoformat(sep=" ", timespec="seconds")
+        return value.isoformat(sep=" ")
     if isinstance(value, date):
         return value.isoformat()
     if isinstance(value, Decimal):
-        return f"{value:.2f}"
+        return format(value, "f")
+    if isinstance(value, (dict, list)):
+        return json.dumps(value, ensure_ascii=False)
     return str(value)
 
 
@@ -129,7 +132,10 @@ def queryset_for_business(spec: BackupTableSpec, business) -> QuerySet:
         return model._default_manager.filter(pk=business.pk)
 
     if _has_field(model, "business"):
-        return model._default_manager.filter(business=business)
+        queryset = model._default_manager.filter(business=business)
+        if spec.label == "assets.AssetRoadDetails":
+            queryset = queryset.filter(asset__business=business)
+        return queryset
 
     return model._default_manager.none()
 
@@ -155,7 +161,7 @@ def table_columns(model: type[Model]) -> list[tuple[str, Any]]:
         name = field.name
         internal_type = getattr(field, "get_internal_type", lambda: "")()
 
-        if getattr(field, "is_relation", False) and getattr(field, "many_to_one", False):
+        if field.many_to_one or field.one_to_one:
             columns.append((f"{name}_id", lambda obj, n=name: getattr(obj, f"{n}_id", "")))
             columns.append((f"{name}_str", lambda obj, n=name: str(getattr(obj, n)) if getattr(obj, n, None) else ""))
             continue
@@ -169,20 +175,28 @@ def table_columns(model: type[Model]) -> list[tuple[str, Any]]:
     return columns
 
 
-def rows_for_queryset(queryset: QuerySet) -> tuple[list[str], list[list[str]]]:
-    columns = table_columns(queryset.model)
+def rows_for_queryset(queryset: QuerySet, *, exclude=()) -> tuple[list[str], list[list[str]]]:
+    columns = [(header, getter) for header, getter in table_columns(queryset.model) if header not in exclude]
     headers = [header for header, _getter in columns]
     rows: list[list[str]] = []
 
-    qs = queryset
+    related_fields = [field.name for field in queryset.model._meta.concrete_fields if field.many_to_one or field.one_to_one]
+    qs = queryset.select_related(*related_fields) if related_fields else queryset
     ordering = default_ordering(queryset.model)
     if ordering:
         qs = qs.order_by(*ordering)
 
     for obj in qs.iterator(chunk_size=1000):
         row: list[str] = []
-        for _header, getter in columns:
+        for header, getter in columns:
             try:
+                field_name = header.rsplit("_", 1)[0]
+                if header.endswith(("_id", "_str")) and field_name in related_fields:
+                    related = getattr(obj, field_name, None)
+                    business_id = getattr(obj, "business_id", None)
+                    if business_id is not None and hasattr(related, "business_id") and related.business_id != business_id:
+                        row.append("")
+                        continue
                 row.append(_format_value(getter(obj)))
             except Exception as exc:  # pragma: no cover - defensive export fallback
                 row.append(f"[ERROR: {exc}]")
@@ -193,7 +207,8 @@ def rows_for_queryset(queryset: QuerySet) -> tuple[list[str], list[list[str]]]:
 
 def csv_response_for_table(*, spec: BackupTableSpec, business) -> HttpResponse:
     queryset = queryset_for_business(spec, business)
-    headers, rows = rows_for_queryset(queryset)
+    exclude = ("vin",) if spec.label == "assets.AssetRoadDetails" else ()
+    headers, rows = rows_for_queryset(queryset, exclude=exclude)
 
     now = timezone.localtime(timezone.now()).strftime("%Y%m%d-%H%M%S")
     business_slug = _safe_filename_part(getattr(business, "slug", "") or getattr(business, "name", "business"))
@@ -258,8 +273,10 @@ def workbook_bytes_for_business(*, business) -> bytes:
             cell.font = header_font
             cell.fill = header_fill
 
-        for row in rows:
-            sheet.append(row)
+        for index, row in enumerate(rows, start=2):
+            for column, value in enumerate(row, start=1):
+                cell = sheet.cell(row=index, column=column, value=value)
+                cell.data_type = "s"
 
         sheet.freeze_panes = "A2"
         for index, header in enumerate(headers, start=1):

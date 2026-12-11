@@ -46,6 +46,8 @@
   </style>
 </head>
 <body>
+  {% include "reports/_tax_review_notice.html" with tax_pdf=True %}
+  {% include "reports/_tax_packet_limitations.html" with tax_pdf=True %}
   <section class="cover">
     <div>
       <div class="cover-top">
@@ -87,24 +89,20 @@
   </section>
 
   <section class="page-break">
-    <h1 class="section-title">Tax Overview</h1>
+    <h1 class="section-title">Book-to-tax reconciliation</h1>
     <div class="summary-grid">
       <div class="summary-card"><div class="label">Gross sales</div><div class="value">${{ pl.sales|floatformat:2|intcomma }}</div></div>
       <div class="summary-card"><div class="label">Operating expenses</div><div class="value">${{ schedule_total|floatformat:2|intcomma }}</div></div>
       <div class="summary-card"><div class="label">Vehicle deduction</div><div class="value">${{ vehicle_summary.total_selected_deduction|floatformat:2|intcomma }}</div></div>
-      <div class="summary-card"><div class="label">Section 179</div><div class="value">${{ section_179.total_section_179|floatformat:2|intcomma }}</div></div>
+      <div class="summary-card"><div class="label">Recorded Section 179</div><div class="value">${{ section_179.total_section_179|floatformat:2|intcomma }}</div></div>
     </div>
     <table>
       <thead><tr><th>Description</th><th class="num">Amount</th></tr></thead>
       <tbody>
-        <tr><td>Gross sales</td><td class="num">${{ pl.sales|floatformat:2|intcomma }}</td></tr>
-        <tr><td>Returns &amp; allowances</td><td class="num">${{ pl.returns_allowances|floatformat:2|intcomma }}</td></tr>
-        <tr><td>Net sales</td><td class="num">${{ pl.net_sales|floatformat:2|intcomma }}</td></tr>
-        <tr><td>Operating expenses</td><td class="num">${{ schedule_total|floatformat:2|intcomma }}</td></tr>
-        <tr><td>Vehicle deduction total</td><td class="num">${{ vehicle_summary.total_selected_deduction|floatformat:2|intcomma }}</td></tr>
-        <tr><td>Section 179 total</td><td class="num">${{ section_179.total_section_179|floatformat:2|intcomma }}</td></tr>
-        <tr><td><strong>Estimated taxable business income</strong></td><td class="num"><strong>${{ estimated_taxable_business_income|floatformat:2|intcomma }}</strong></td></tr>
-      </tbody>
+        {% for label, amount in reconciliation %}
+              <tr><td>{{ label }}</td><td class="num">${{ amount|floatformat:2|intcomma }}</td></tr>
+            {% endfor %}
+          </tbody>
     </table>
   </section>
 
@@ -152,24 +150,24 @@
           <th>Vehicle</th>
           <th class="num">Business Miles</th>
           <th class="num">Business %</th>
-          <th class="num">Standard</th>
-          <th class="num">Actual</th>
-          <th class="num">Selected Deduction</th>
+          <th class="num">Standard mileage</th>
+          <th class="num">Recorded expenses</th>
+          <th class="num">Allowable expenses</th>
         </tr>
       </thead>
       <tbody>
         {% for row in vehicle_summary.rows %}
           <tr>
             <td>
-              <div><strong>{{ row.vehicle.label }}</strong></div>
-              <div class="small muted">{{ row.vehicle_year.get_deduction_method_display }}</div>
-              {% if row.warnings %}<div class="small muted">{{ row.warnings|join:", " }}</div>{% endif %}
+              <div><strong>{% if row.vehicle %}{{ row.vehicle.label }}{% else %}{{ row.label }}{% endif %}</strong></div>
+              <div class="small muted">{{ row.method_label }}</div>
+              {% if row.warnings.issue_count %}<div class="small muted">Provisional · {{ row.warnings.issue_count }} review item{{ row.warnings.issue_count|pluralize }}</div>{% endif %}
             </td>
-            <td class="num">{{ row.business_miles|floatformat:1|intcomma }}</td>
+            <td class="num">{{ row.result.business_miles|floatformat:1|intcomma }}</td>
             <td class="num">{% if row.business_use_pct is not None %}{{ row.business_use_pct|floatformat:2 }}%{% else %}—{% endif %}</td>
-            <td class="num">${{ row.standard_deduction|floatformat:2|intcomma }}</td>
-            <td class="num">${{ row.actual_expenses|floatformat:2|intcomma }}</td>
-            <td class="num">${{ row.deduction_amount|floatformat:2|intcomma }}</td>
+            <td class="num">{% if row.result.mileage_deduction is not None %}${{ row.result.mileage_deduction|floatformat:2|intcomma }}{% else %}—{% endif %}</td>
+            <td class="num">${{ row.result.recorded_expenses|floatformat:2|intcomma }}</td>
+            <td class="num">{% if row.warnings.issue_count and not row.result.allowable_expenses %}Pending review{% else %}${{ row.result.allowable_expenses|floatformat:2|intcomma }}{% endif %}</td>
           </tr>
         {% empty %}
           <tr><td colspan="6">No annual vehicle records found for {{ selected_year }}.</td></tr>
@@ -187,21 +185,22 @@
   </section>
 
   <section class="page-break">
-    <h1 class="section-title">Section 179 Assets</h1>
+    <h1 class="section-title">Section 179 recorded and reconciled amounts</h1>
     <table>
       <thead><tr><th>Asset</th><th>Placed in Service</th><th class="num">Cost Basis</th><th class="num">Section 179</th></tr></thead>
       <tbody>
         {% for row in section_179.rows %}
           <tr>
             <td>{{ row.asset.name }}</td>
-            <td>{{ row.placed_in_service_date|date:"M j, Y" }}</td>
+            <td>{{ row.placed_in_service_date|date:"M j, Y"|default:"Unassigned" }}</td>
             <td class="num">${{ row.cost_basis|floatformat:2|intcomma }}</td>
-            <td class="num">${{ row.section_179_amount|floatformat:2|intcomma }}</td>
+            <td class="num">${{ row.section_179_amount|floatformat:2|intcomma }}<div class="small">{% if row.allowable_amount is None %}Pending review{% else %}Allowed ${{ row.allowable_amount|floatformat:2|intcomma }}{% if row.source_posting_id %} · Ledger #{{ row.source_posting_id }}{% else %} · Asset evidence{% endif %}{% endif %}</div></td>
           </tr>
         {% empty %}
           <tr><td colspan="4">No Section 179 assets found for {{ selected_year }}.</td></tr>
         {% endfor %}
-        <tr><td colspan="3"><strong>Total Section 179</strong></td><td class="num"><strong>${{ section_179.total_section_179|floatformat:2|intcomma }}</strong></td></tr>
+        <tr><td colspan="3"><strong>Recorded Section 179 claims</strong></td><td class="num"><strong>${{ section_179.total_section_179|floatformat:2|intcomma }}</strong></td></tr>
+        <tr><td colspan="3"><strong>Verified allowable deductions</strong></td><td class="num"><strong>${{ section_179.total_allowable|floatformat:2|intcomma }}</strong></td></tr>
       </tbody>
     </table>
   </section>

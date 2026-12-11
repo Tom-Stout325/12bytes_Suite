@@ -25,6 +25,9 @@
         <div class="d-flex gap-2 mt-4">
           <button class="btn btn-primary" type="submit">Save</button>
           <a class="btn btn-outline-secondary" href="{% url 'ledger:subcategory_list' %}">Cancel</a>
+          {% if object and can_review_vehicle_tax %}
+            <a class="btn btn-outline-secondary" href="{% url 'ledger:subcategory_vehicle_tax' object.pk %}">Vehicle tax classification</a>
+          {% endif %}
           {% if object %}
             <a class="btn btn-outline-danger ms-auto" href="{% url 'ledger:subcategory_delete' object.pk %}">Delete</a>
           {% endif %}

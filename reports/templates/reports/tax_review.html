@@ -1,0 +1,71 @@
+{% extends "index.html" %}
+{% load humanize %}
+{% block title %}Tax Review | MoneyPro{% endblock %}
+{% block content %}
+<div class="container-fluid px-2 px-md-3 py-3">
+  <div class="d-flex flex-wrap justify-content-between gap-2 mb-3">
+    <h1 class="h4 mb-0">Tax Review</h1>
+    <a class="btn btn-outline-secondary btn-sm" href="{% url 'reports:home' %}">Back to Reports</a>
+  </div>
+  <form method="get" class="card card-body mb-3">
+    <div class="row g-3 align-items-end">
+      {% for field in form %}
+        <div class="col-12 col-md-3">{% include "assets/assets/_equipment_field.html" %}</div>
+      {% endfor %}
+      <div class="col-12 col-md-auto"><button class="btn btn-brand">Apply filters</button></div>
+    </div>
+  </form>
+  {% if not form.errors %}
+    <div class="card card-body mb-3">
+      <div><strong>{{ summary.transaction_count }}</strong> unresolved transaction{{ summary.transaction_count|pluralize }}</div>
+      <div>Signed unresolved amount <strong>${{ summary.signed_amount|floatformat:2|intcomma }}</strong></div>
+      <div class="text-muted small">{{ summary.issue_count }} review item{{ summary.issue_count|pluralize }}. Annual settings can require review without a Ledger amount.</div>
+    </div>
+    <ul class="list-group mb-3">
+      {% for row in page %}
+        <li class="list-group-item">
+          <div class="d-flex flex-wrap justify-content-between gap-2">
+            <div>
+              <div class="fw-semibold">{{ row.reason }}</div>
+              <div class="small text-muted">{{ row.vehicle }} · {{ year }}{% if row.item.amount is not None %} · ${{ row.item.amount|floatformat:2|intcomma }}{% endif %}</div>
+            </div>
+            <div class="d-flex flex-wrap gap-2">
+              {% if row.item.posting_id %}
+                <a href="{% url 'ledger:transaction_detail' row.item.posting_id %}">View transaction</a>
+                {% if can_correct and row.book_review %}
+                  <a href="{% url 'reports:book_posting_review' row.item.posting_id %}">Review journal treatment</a>
+                {% elif can_correct and not row.asset_id %}
+                  <a href="{% url 'ledger:transaction_vehicle_tax' row.item.posting_id %}">Review classification</a>
+                {% endif %}
+              {% endif %}
+              {% if row.asset_id %}
+                <a href="{% url 'moneypro_equipment:asset_detail' row.asset_id %}">View equipment</a>
+                {% if can_correct and row.item.code == "section179_service_date_missing" %}
+                  <a href="{% url 'moneypro_equipment:asset_update' row.asset_id %}">Record placed-in-service date</a>
+                {% elif can_correct and row.item.code|slice:":10" == "section179" %}
+                  <a href="{% url 'reports:section179_review' row.asset_id %}?from=tax-review&amp;year={{ year }}">Review Section 179 evidence</a>
+                {% endif %}
+              {% endif %}
+              {% if row.vehicle_id %}
+                {% if can_correct and row.annual_id %}<a href="{% url 'vehicles:vehicle_year_edit' row.annual_id %}">Annual settings</a>
+                {% elif can_correct %}<a href="{% url 'vehicles:vehicle_year_add' %}?vehicle={{ row.vehicle_id }}&amp;year={{ year }}">Set up annual record</a>
+                {% else %}<a href="{% url 'vehicles:vehicle_detail' row.vehicle_id %}?year={{ year }}">View vehicle</a>{% endif %}
+              {% endif %}
+            </div>
+          </div>
+        </li>
+      {% empty %}
+        <li class="list-group-item text-muted">No unresolved vehicle tax items match these filters.</li>
+      {% endfor %}
+    </ul>
+    {% if page.has_other_pages %}
+      <nav class="d-flex gap-3" aria-label="Tax Review pages">
+        {% if page.has_previous %}<a href="{% querystring page=page.previous_page_number %}">Previous</a>{% endif %}
+        <span>Page {{ page.number }} of {{ page.paginator.num_pages }}</span>
+        {% if page.has_next %}<a href="{% querystring page=page.next_page_number %}">Next</a>{% endif %}
+      </nav>
+    {% endif %}
+  {% endif %}
+  <p class="small text-muted mt-3">Regenerated historical reports may differ from reports you previously exported.</p>
+</div>
+{% endblock %}

@@ -114,6 +114,7 @@
 </head>
 
 <body>
+  {% include "reports/_tax_review_notice.html" with tax_pdf=True %}
   <div class="header">
     {% if company_profile and company_profile.logo %}
       <div style="margin-bottom: 8px;">
@@ -162,11 +163,7 @@
                   <span class="badge">Meals 50%</span>
                 {% endif %}
               {% endif %}
-              {% if mode != "books" %}
-                {% if r.sub_cat_slug == "gas" or r.sub_cat_slug|slice:"-4:" == "-gas" or r.sub_cat_slug == "fuel" or r.sub_cat_slug|slice:"-5:" == "-fuel" %}
-                  <span class="badge">Rental cars only</span>
-                {% endif %}
-              {% endif %}
+              {% if r.calculated %}<span class="badge bg-secondary">Calculated</span>{% endif %}
             </td>
             <td class="num subamt">${{ r.amount_total|floatformat:2|intcomma }}</td>
             <td class="num linetotal muted"></td>

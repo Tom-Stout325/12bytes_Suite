@@ -8,6 +8,9 @@ from django.core.exceptions import ValidationError
 from django.core.validators import MinValueValidator
 from django.db import models
 from django.db.models import Sum
+from django.db.models.deletion import ProtectedError
+from django.db.models.signals import pre_delete
+from django.dispatch import receiver
 from django.utils import timezone
 
 from core.models import BusinessOwnedModelMixin
@@ -19,6 +22,9 @@ ONE_HUNDREDTH = Decimal("0.01")
 
 
 class Vehicle(BusinessOwnedModelMixin):
+    asset = models.OneToOneField(
+        "assets.Asset", on_delete=models.PROTECT, related_name="vehicle", null=True, blank=True, editable=False,
+    )
     label = models.CharField(max_length=120, help_text="What you want to see in dropdowns (e.g., 2018 Ford F-150).")
     year = models.PositiveIntegerField(blank=True, null=True)
     make = models.CharField(max_length=60, blank=True)
@@ -46,8 +52,35 @@ class Vehicle(BusinessOwnedModelMixin):
             models.UniqueConstraint(fields=["business", "label"], name="uniq_vehicle_business_label"),
         ]
 
+    def clean(self):
+        from assets.models import vin_matches_suffix
+
+        if self.asset_id:
+            if self.asset.business_id != self.business_id:
+                raise ValidationError("Select equipment for this business.")
+            if self.asset.depreciation_method == self.asset.DepreciationMethod.SECTION_179 or self.asset.section_179_amount:
+                raise ValidationError("Review the equipment's Section 179 settings before linking.")
+            road = getattr(self.asset, "road_details", None)
+            if road and not vin_matches_suffix(road.vin, self.vin_last6):
+                raise ValidationError({"vin_last6": "The suffix must match the VIN recorded in Equipment."})
+
+    def save(self, *args, **kwargs):
+        self.clean()
+        return super().save(*args, **kwargs)
+
     def __str__(self) -> str:
         return self.label
+
+
+@receiver(pre_delete, sender=Vehicle)
+def protect_linked_vehicle(sender, instance, using, origin, **kwargs):
+    # A whole-business deletion removes both sides of the association.
+    if isinstance(origin, sender) or getattr(origin, "model", None) is sender:
+        asset_id = sender.objects.using(using).select_for_update().filter(
+            pk=instance.pk,
+        ).values_list("asset_id", flat=True).first()
+        if asset_id is not None:
+            raise ProtectedError("Unlink this vehicle from equipment before deleting it.", [instance])
 
 
 class VehicleLoan(BusinessOwnedModelMixin):
@@ -220,6 +253,10 @@ class VehicleYear(BusinessOwnedModelMixin):
         max_length=20,
         choices=DeductionMethod.choices,
         default=DeductionMethod.STANDARD_MILEAGE,
+    )
+
+    deduction_method_confirmed = models.BooleanField(
+        default=False, help_text="Confirm the selected deduction method for this vehicle and tax year.",
     )
 
     is_locked = models.BooleanField(default=False)

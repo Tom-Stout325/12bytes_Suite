@@ -4,9 +4,10 @@ from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 
-from django.db.models import Case, DecimalField, F, Sum, When
+from django.db.models import BooleanField, Case, DecimalField, F, Sum, Value, When
 
 from ledger.models import Category, Transaction
+from ledger.reporting_treatment import RETURNS, book_posting_issues, book_postings, latest_book_reviews
 
 
 SIGNED_AMOUNT = Case(
@@ -51,6 +52,7 @@ class ProfitLossSingle:
     net_profit: Decimal
     income_rows: list[PLCategoryRow]
     expense_rows: list[PLCategoryRow]
+    review_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -70,6 +72,7 @@ class ProfitLossYoY:
     net_profit: PLYoYRow
     income_rows: list[PLYoYRow]
     expense_rows: list[PLYoYRow]
+    review_by_year: dict[int, int]
 
 
 def _is_returns_category(*, schedule_c_line: str, slug: str, name: str) -> bool:
@@ -80,7 +83,7 @@ def _is_returns_category(*, schedule_c_line: str, slug: str, name: str) -> bool:
     return ("returns" in s and "allow" in s) or ("returns" in n and "allow" in n)
 
 
-def build_profit_loss_single(*, business, year: int) -> ProfitLossSingle:
+def build_profit_loss_single(*, business, year: int, legacy: bool = False) -> ProfitLossSingle:
     """Books (actual) Profit & Loss.
 
     - Uses signed amounts (refunds reduce totals).
@@ -90,20 +93,26 @@ def build_profit_loss_single(*, business, year: int) -> ProfitLossSingle:
 
     date_from, date_to = _date_bounds(year)
 
-    base_qs = Transaction.objects.filter(
-        business=business,
-        date__gte=date_from,
-        date__lte=date_to,
-        subcategory__book_enabled=True,
-        category__book_reports=True,
-    )
+    reviews = None
+    if legacy:
+        base_qs = Transaction.objects.filter(
+            business=business, date__range=(date_from, date_to),
+            subcategory__book_enabled=True, category__book_reports=True,
+        ).annotate(book_side=F("category__category_type"), explicit_return=Value(False))
+    else:
+        reviews = latest_book_reviews(business=business, date_from=date_from, date_to=date_to)
+        base_qs = book_postings(business=business, date_from=date_from, date_to=date_to, reviews=reviews)
+        base_qs = base_qs.annotate(explicit_return=Case(
+            When(RETURNS, then=Value(True)), default=Value(False), output_field=BooleanField(),
+        ))
 
     grouped = (
         base_qs.values(
             "category_id",
             "category__name",
             "category__slug",
-            "category__category_type",
+            "book_side",
+            "explicit_return",
             "category__sort_order",
             "category__schedule_c_line",
             "subcategory__name",
@@ -127,14 +136,14 @@ def build_profit_loss_single(*, business, year: int) -> ProfitLossSingle:
         cat_id = int(row["category_id"])
         cat_name = str(row.get("category__name") or "")
         cat_slug = str(row.get("category__slug") or "")
-        cat_type = str(row.get("category__category_type") or "")
+        cat_type = str(row["book_side"])
         sort_order = int(row.get("category__sort_order") or 0)
         sched = str(row.get("category__schedule_c_line") or "")
 
         sub_name = str(row.get("subcategory__name") or "")
         sub_slug = str(row.get("subcategory__slug") or "")
 
-        is_returns = _is_returns_category(schedule_c_line=sched, slug=cat_slug, name=cat_name)
+        is_returns = _is_returns_category(schedule_c_line=sched, slug=cat_slug, name=cat_name) if legacy else row["explicit_return"]
 
         target = income_map if cat_type == Category.CategoryType.INCOME else expense_map
         cat_entry = target.get(cat_id)
@@ -154,7 +163,7 @@ def build_profit_loss_single(*, business, year: int) -> ProfitLossSingle:
 
         if cat_type == Category.CategoryType.INCOME:
             if is_returns:
-                returns_total += abs(total)
+                returns_total += abs(total) if legacy else -total
             else:
                 sales_total += total
 
@@ -194,79 +203,34 @@ def build_profit_loss_single(*, business, year: int) -> ProfitLossSingle:
         net_profit=net_profit,
         income_rows=income_rows,
         expense_rows=expense_rows,
+        review_count=0 if legacy else sum(1 for _ in book_posting_issues(business=business, year=year, reviews=reviews)),
     )
 
 
 def build_profit_loss_yoy(*, business, ending_year: int, years: int = 3) -> ProfitLossYoY:
     yrs = _years_ending(ending_year, count=years)
 
-    income_totals: dict[str, dict[int, Decimal]] = {}
-    expense_totals: dict[str, dict[int, Decimal]] = {}
+    annual = {year: build_profit_loss_single(business=business, year=year) for year in yrs}
+    zero = Decimal("0.00")
 
-    sales_by_year: dict[int, Decimal] = {y: Decimal("0.00") for y in yrs}
-    returns_by_year: dict[int, Decimal] = {y: Decimal("0.00") for y in yrs}
-    expenses_by_year: dict[int, Decimal] = {y: Decimal("0.00") for y in yrs}
+    def row(label, values):
+        return PLYoYRow(label, values, [values.get(year, zero) for year in yrs])
 
-    for y in yrs:
-        date_from, date_to = _date_bounds(y)
-        qs = Transaction.objects.filter(
-            business=business,
-            date__gte=date_from,
-            date__lte=date_to,
-            subcategory__book_enabled=True,
-            category__book_reports=True,
-        )
-
-        grouped = (
-            qs.values(
-                "category__name",
-                "category__slug",
-                "category__category_type",
-                "category__schedule_c_line",
-            )
-            .annotate(total=Sum(SIGNED_AMOUNT))
-            .order_by()
-        )
-
-        for row in grouped:
-            total: Decimal = row.get("total") or Decimal("0.00")
-            if total == 0:
-                continue
-
-            cat_name = str(row.get("category__name") or "")
-            cat_slug = str(row.get("category__slug") or "")
-            cat_type = str(row.get("category__category_type") or "")
-            sched = str(row.get("category__schedule_c_line") or "")
-            is_returns = _is_returns_category(schedule_c_line=sched, slug=cat_slug, name=cat_name)
-
-            if cat_type == Category.CategoryType.INCOME:
-                if is_returns:
-                    returns_by_year[y] += abs(total)
-                else:
-                    sales_by_year[y] += total
-                m = income_totals.setdefault(cat_name, {yy: Decimal("0.00") for yy in yrs})
-                m[y] += total
-            else:
-                m = expense_totals.setdefault(cat_name, {yy: Decimal("0.00") for yy in yrs})
-                m[y] += total
-                expenses_by_year[y] += total
-
-    net_sales_by_year = {y: sales_by_year[y] - returns_by_year[y] for y in yrs}
-    net_profit_by_year = {y: net_sales_by_year[y] - expenses_by_year[y] for y in yrs}
-
-    def mk(label: str, d: dict[int, Decimal]) -> PLYoYRow:
-        return PLYoYRow(label=label, totals=d, totals_list=[d[yy] for yy in yrs])
-
-    income_rows = [mk(label, totals) for label, totals in sorted(income_totals.items(), key=lambda it: it[0].lower())]
-    expense_rows = [mk(label, totals) for label, totals in sorted(expense_totals.items(), key=lambda it: it[0].lower())]
+    def breakdown(field):
+        totals = {}
+        for year, report in annual.items():
+            for item in getattr(report, field):
+                amounts = totals.setdefault(item.category, {yr: zero for yr in yrs})
+                amounts[year] += item.amount
+        return [row(label, values) for label, values in sorted(totals.items(), key=lambda item: item[0].casefold())]
 
     return ProfitLossYoY(
         years=yrs,
-        sales=mk("Sales", sales_by_year),
-        returns_allowances=mk("Less: Returns & Allowances", returns_by_year),
-        net_sales=mk("Net Sales", net_sales_by_year),
-        total_expenses=mk("Total Expenses", expenses_by_year),
-        net_profit=mk("Net Profit", net_profit_by_year),
-        income_rows=income_rows,
-        expense_rows=expense_rows,
+        sales=row("Sales", {y: report.sales for y, report in annual.items()}),
+        returns_allowances=row("Less: Returns & Allowances", {y: report.returns_allowances for y, report in annual.items()}),
+        net_sales=row("Net Sales", {y: report.net_sales for y, report in annual.items()}),
+        total_expenses=row("Total Expenses", {y: report.total_expenses for y, report in annual.items()}),
+        net_profit=row("Net Profit", {y: report.net_profit for y, report in annual.items()}),
+        income_rows=breakdown("income_rows"), expense_rows=breakdown("expense_rows"),
+        review_by_year={y: report.review_count for y, report in annual.items() if report.review_count},
     )

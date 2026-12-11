@@ -1,4 +1,6 @@
 # project/settings/prod.py
+from django.core.exceptions import ImproperlyConfigured
+
 from .base import *  # noqa: F403
 from .base import env
 
@@ -11,7 +13,10 @@ from .base import env
 DEBUG = False
 
 # MUST be provided in env vars
-SECRET_KEY = env("SECRET_KEY")
+SECRET_KEY = env("SECRET_KEY", default="")
+if not SECRET_KEY.strip():
+    raise ImproperlyConfigured("Production requires a nonempty SECRET_KEY.")
+SECRET_KEY_FALLBACKS = []
 
 # Hostnames + your custom domains go here (comma-separated list in env)
 ALLOWED_HOSTS = env.list("ALLOWED_HOSTS", default=[])

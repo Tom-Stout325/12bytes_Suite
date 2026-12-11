@@ -1,0 +1,7 @@
+{% load humanize %}
+{% if calculated_by_year %}
+  <p class="small">
+    Calculated deductions included in totals
+    {% for year, amount in calculated_by_year.items %}· {{ year }} ${{ amount|floatformat:2|intcomma }}{% endfor %}
+  </p>
+{% endif %}

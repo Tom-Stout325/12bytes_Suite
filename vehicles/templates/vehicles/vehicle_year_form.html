@@ -39,6 +39,11 @@
           {{ form.deduction_method.label_tag }}
           {{ form.deduction_method }}
           {% for error in form.deduction_method.errors %}<div class="invalid-feedback d-block">{{ error }}</div>{% endfor %}
+          <div class="form-check mt-2">
+            {{ form.deduction_method_confirmed }}
+            <label class="form-check-label" for="{{ form.deduction_method_confirmed.id_for_label }}">Confirm this tax-year election</label>
+            {{ form.deduction_method_confirmed.errors }}
+          </div>
         </div>
 
         <div class="col-12 col-md-4">

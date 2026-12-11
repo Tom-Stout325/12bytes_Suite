@@ -1,0 +1,8 @@
+{% if pl.review_count or yoy.review_by_year %}
+<div class="alert alert-warning" role="status">
+  <strong>Provisional · book posting review required</strong>
+  {% if pl.review_count %}<div>{{ pl.review_count }} postings require review for {{ selected_year }}.</div>{% endif %}
+  {% for year, count in yoy.review_by_year.items %}<div>{{ year }} · {{ count }} postings require review.</div>{% endfor %}
+  {% if not book_pdf %}<a href="{% url 'reports:tax_review' %}?year={{ selected_year }}">Open Tax Review</a>{% endif %}
+</div>
+{% endif %}

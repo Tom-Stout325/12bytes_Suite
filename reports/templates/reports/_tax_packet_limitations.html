@@ -1,0 +1,7 @@
+{% if book_review %}
+  <div class="alert alert-warning" role="status">
+    <strong>Provisional · book posting review required</strong>
+    <p class="mb-1">Ambiguous journal entries and conflicting posting types are excluded pending review.</p>
+    {% if not tax_pdf %}<a href="{% url 'reports:tax_review' %}?year={{ selected_year }}">Open Tax Review</a>{% endif %}
+  </div>
+{% endif %}

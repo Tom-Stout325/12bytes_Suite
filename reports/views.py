@@ -12,7 +12,8 @@ from decimal import Decimal
 from django.db.models import Sum
 from collections import defaultdict
 from .pdf import render_pdf_from_template
-from .schedule_c import build_schedule_c_lines, build_schedule_c_yoy
+from .schedule_c import build_schedule_c_report, build_schedule_c_yoy
+from .vehicle_tax_review import report_review_rows
 from .profit_loss import build_profit_loss_single, build_profit_loss_yoy
 from .tax_packet import TaxPacketOptions, build_tax_packet_context, is_truthy, selected_year as selected_tax_packet_year
 from django.views.generic import TemplateView
@@ -57,6 +58,8 @@ def schedule_c(request: HttpRequest) -> HttpResponse:
     today = date.today()
     try:
         selected_year = int(request.GET.get("year") or today.year)
+        if not 1900 <= selected_year <= 9998:
+            selected_year = today.year
     except ValueError:
         selected_year = today.year
 
@@ -69,7 +72,7 @@ def schedule_c(request: HttpRequest) -> HttpResponse:
     if mode not in {"tax", "books"}:
         mode = "tax"
 
-    lines, grand_total = build_schedule_c_lines(
+    report = build_schedule_c_report(
         business=business,
         year=selected_year,
         meals_rate=meals_rate,
@@ -86,8 +89,9 @@ def schedule_c(request: HttpRequest) -> HttpResponse:
         "mode": mode,
         "selected_year": selected_year,
         "year_choices": year_choices,
-        "lines": lines,
-        "grand_total": grand_total,
+        "lines": report.lines,
+        "grand_total": report.total,
+        "tax_review_rows": report_review_rows((report,)),
         "meals_rate": meals_rate * Decimal("100"),
         "business": business,
         "company_profile": company_profile,
@@ -101,6 +105,8 @@ def schedule_c_yoy(request: HttpRequest) -> HttpResponse:
     today = date.today()
     try:
         selected_year = int(request.GET.get("year") or today.year)
+        if not 1900 <= selected_year <= 9998:
+            selected_year = today.year
     except ValueError:
         selected_year = today.year
 
@@ -112,11 +118,15 @@ def schedule_c_yoy(request: HttpRequest) -> HttpResponse:
     if mode not in {"tax", "books"}:
         mode = "tax"
 
+    reports = {
+        year: build_schedule_c_report(business=business, year=year, meals_rate=meals_rate, mode=mode)
+        for year in range(selected_year - 2, selected_year + 1)
+    }
     years, rows, year_totals, grand_total = build_schedule_c_yoy(
         business=business,
         ending_year=selected_year,
-        meals_rate=meals_rate,
         mode=mode,
+        reports=reports,
     )
 
     ctx = {
@@ -127,6 +137,11 @@ def schedule_c_yoy(request: HttpRequest) -> HttpResponse:
         "years": years,
         "lines": rows,
         "year_totals": year_totals,
+        "tax_review_rows": report_review_rows(reports.values()),
+        "calculated_by_year": {
+            year: sum((row.amount_total for line in report.lines for row in line.breakdown if row.calculated), Decimal("0.00"))
+            for year, report in reports.items()
+        } if mode == "tax" else {},
         "grand_total": grand_total,
         "meals_rate": meals_rate * Decimal("100"),
     }
@@ -157,6 +172,8 @@ def _schedule_c_pdf(request: HttpRequest, *, download: bool) -> HttpResponse:
     today = date.today()
     try:
         selected_year = int(request.GET.get("year") or today.year)
+        if not 1900 <= selected_year <= 9998:
+            selected_year = today.year
     except ValueError:
         selected_year = today.year
 
@@ -169,7 +186,7 @@ def _schedule_c_pdf(request: HttpRequest, *, download: bool) -> HttpResponse:
 
     business = getattr(request, "business", None)
     meals_rate = Decimal("0.50")
-    lines, grand_total = build_schedule_c_lines(
+    report = build_schedule_c_report(
         business=business,
         year=selected_year,
         meals_rate=meals_rate,
@@ -183,8 +200,9 @@ def _schedule_c_pdf(request: HttpRequest, *, download: bool) -> HttpResponse:
 
     ctx = {
         "selected_year": selected_year,
-        "lines": lines,
-        "grand_total": grand_total,
+        "lines": report.lines,
+        "grand_total": report.total,
+        "tax_review_rows": report_review_rows((report,)),
         "business": business,
         "company_profile": company_profile,
         "company_name": company_name or getattr(business, "name", ""),
@@ -206,6 +224,8 @@ def _schedule_c_yoy_pdf(request: HttpRequest, *, download: bool) -> HttpResponse
     today = date.today()
     try:
         selected_year = int(request.GET.get("year") or today.year)
+        if not 1900 <= selected_year <= 9998:
+            selected_year = today.year
     except ValueError:
         selected_year = today.year
 
@@ -217,11 +237,15 @@ def _schedule_c_yoy_pdf(request: HttpRequest, *, download: bool) -> HttpResponse
     business = getattr(request, "business", None)
     meals_rate = Decimal("0.50")
 
+    reports = {
+        year: build_schedule_c_report(business=business, year=year, meals_rate=meals_rate, mode=mode)
+        for year in range(selected_year - 2, selected_year + 1)
+    }
     years, rows, year_totals, grand_total = build_schedule_c_yoy(
         business=business,
         ending_year=selected_year,
-        meals_rate=meals_rate,
         mode=mode,
+        reports=reports,
     )
 
     company_profile = getattr(business, "company_profile", None)
@@ -259,6 +283,11 @@ def _schedule_c_yoy_pdf(request: HttpRequest, *, download: bool) -> HttpResponse
         "y0": y0,
         "rows": pdf_rows,
         "grand_total": grand_total,
+        "tax_review_rows": report_review_rows(reports.values()),
+        "calculated_by_year": {
+            year: sum((row.amount_total for line in report.lines for row in line.breakdown if row.calculated), Decimal("0.00"))
+            for year, report in reports.items()
+        } if mode == "tax" else {},
         "logo_src": logo_src,
         "show_prepared_by": show_prepared_by,
         "mode": mode,

@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import os
+import string
 import uuid
 from decimal import Decimal
 
 from django.core.exceptions import ValidationError
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.utils import timezone
 from django.utils.text import slugify
@@ -118,6 +120,21 @@ class Asset(BusinessOwnedModelMixin):
         STRAIGHT_LINE = "straight_line", "Straight Line"
         SECTION_179 = "section_179", "Section 179"
 
+    class LegalOwnership(models.TextChoices):
+        UNSPECIFIED = "", "Unspecified"
+        BUSINESS = "business", "Business-owned"
+        PERSONAL = "personal", "Personally owned"
+        LEASED = "leased", "Leased"
+        RENTED = "rented", "Rented"
+        BORROWED = "borrowed", "Borrowed"
+        OTHER = "other", "Other"
+
+    class AcquisitionCondition(models.TextChoices):
+        UNSPECIFIED = "", "Unspecified"
+        NEW = "new", "New"
+        USED = "used", "Used"
+        REFURBISHED = "refurbished", "Refurbished"
+
     uid = models.UUIDField(default=uuid.uuid4, editable=False, unique=True)
 
     name = models.CharField(max_length=255)
@@ -156,6 +173,23 @@ class Asset(BusinessOwnedModelMixin):
         related_name="equipment",
     )
 
+    model_year = models.PositiveSmallIntegerField(
+        null=True, blank=True, validators=[MinValueValidator(1), MaxValueValidator(9999)],
+    )
+    legal_ownership_type = models.CharField(max_length=12, choices=LegalOwnership.choices, blank=True, default="")
+    business_use_percentage = models.DecimalField(
+        max_digits=5, decimal_places=2, null=True, blank=True,
+        validators=[MinValueValidator(0), MaxValueValidator(100)],
+        help_text="Informational only. This does not affect deductions or reports.",
+    )
+    acquisition_condition = models.CharField(max_length=12, choices=AcquisitionCondition.choices, blank=True, default="")
+    purchase_contact = models.ForeignKey(
+        "ledger.Contact", on_delete=models.PROTECT, related_name="equipment_purchases",
+        null=True, blank=True, verbose_name="Seller contact",
+    )
+    seller_name = models.CharField("Other seller name", max_length=255, blank=True)
+    warranty_expiration = models.DateField(null=True, blank=True)
+
     purchase_date = models.DateField()
     placed_in_service_date = models.DateField(blank=True, null=True)
 
@@ -166,6 +200,7 @@ class Asset(BusinessOwnedModelMixin):
         max_length=50,
         choices=DepreciationMethod.choices,
         default=DepreciationMethod.MACRS_5,
+        blank=True,
     )
     section_179_amount = models.DecimalField(
         max_digits=12,
@@ -198,6 +233,23 @@ class Asset(BusinessOwnedModelMixin):
                 condition=~models.Q(normalized_serial_number=""),
                 name="uniq_asset_business_normalized_serial",
             ),
+            models.CheckConstraint(
+                condition=models.Q(business_use_percentage__isnull=True)
+                | models.Q(business_use_percentage__gte=0, business_use_percentage__lte=100),
+                name="asset_business_use_percentage_range",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(model_year__isnull=True) | models.Q(model_year__range=(1, 9999)),
+                name="asset_model_year_range",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(legal_ownership_type__in=["", "business", "personal", "leased", "rented", "borrowed", "other"]),
+                name="asset_legal_ownership_choice",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(acquisition_condition__in=["", "new", "used", "refurbished"]),
+                name="asset_acquisition_condition_choice",
+            ),
         ]
 
     def __str__(self) -> str:
@@ -205,20 +257,26 @@ class Asset(BusinessOwnedModelMixin):
 
     @property
     def in_service(self) -> bool:
-        return bool(self.placed_in_service_date or self.purchase_date)
+        return bool(self.placed_in_service_date)
 
     @property
     def basis(self) -> Decimal:
         return self.purchase_price or Decimal("0.00")
 
+    def vehicle_is_linked(self):
+        from vehicles.models import Vehicle
+
+        return Vehicle.objects.filter(asset_id=self.pk).exists()
+
+    def validate_purchase_contact(self):
+        if self.purchase_contact_id and self.purchase_contact.business_id != self.business_id:
+            raise ValidationError({"purchase_contact": "Select a seller contact for this business."})
+
     def clean(self):
+        self.validate_purchase_contact()
         self.serial_number = (self.serial_number or "").strip()
         self.normalized_serial_number = self.serial_number.casefold()
         self.faa_registration = (self.faa_registration or "").strip().upper()
-        # Default placed_in_service_date to purchase_date if not provided.
-        if not self.placed_in_service_date and self.purchase_date:
-            self.placed_in_service_date = self.purchase_date
-
         if self.asset_type_id and self.business_id and self.asset_type.business_id != self.business_id:
             raise ValidationError({"asset_type": "Select an asset type for this business."})
         if self.aircraft_model_id and self.business_id and self.aircraft_model.business_id != self.business_id:
@@ -234,6 +292,10 @@ class Asset(BusinessOwnedModelMixin):
                 raise ValidationError({"serial_number": "This serial number already exists for this business."})
 
     def save(self, *args, **kwargs):
+        self.validate_purchase_contact()
+        if self.pk and (self.depreciation_method == self.DepreciationMethod.SECTION_179 or self.section_179_amount):
+            if self.vehicle_is_linked():
+                raise ValidationError("Vehicle depreciation treatment is managed through Vehicles.")
         self.serial_number = (self.serial_number or "").strip()
         self.normalized_serial_number = self.serial_number.casefold()
         self.faa_registration = (self.faa_registration or "").strip().upper()
@@ -243,4 +305,41 @@ class Asset(BusinessOwnedModelMixin):
             if "serial_number" in update_fields:
                 update_fields.add("normalized_serial_number")
             kwargs["update_fields"] = update_fields
+        return super().save(*args, **kwargs)
+
+
+ROAD_IDENTIFIER_CASE = str.maketrans(string.ascii_lowercase, string.ascii_uppercase)
+
+
+def normalize_road_identifier(value):
+    return (value or "").strip().translate(ROAD_IDENTIFIER_CASE)
+
+
+def vin_matches_suffix(vin, suffix):
+    vin = normalize_road_identifier(vin)
+    suffix = normalize_road_identifier(suffix)
+    return not (vin and suffix) or vin.endswith(suffix)
+
+
+class AssetRoadDetails(BusinessOwnedModelMixin):
+    asset = models.OneToOneField(Asset, on_delete=models.CASCADE, related_name="road_details")
+    vin = models.CharField("VIN", max_length=100, blank=True)
+    registration_number = models.CharField("Road registration number", max_length=40, blank=True)
+    registration_jurisdiction = models.CharField(max_length=100, blank=True)
+
+    def clean(self):
+        if self.asset_id and self.asset.business_id != self.business_id:
+            raise ValidationError("Select equipment for this business.")
+        vehicle = getattr(self.asset, "vehicle", None) if self.asset_id else None
+        if vehicle:
+            if not vin_matches_suffix(self.vin, vehicle.vin_last6):
+                raise ValidationError({"vin": "The VIN must match the suffix recorded in Vehicles."})
+            if self.registration_number:
+                raise ValidationError({"registration_number": "Edit the plate in Vehicles."})
+
+    def save(self, *args, **kwargs):
+        self.vin = normalize_road_identifier(self.vin)
+        self.registration_number = normalize_road_identifier(self.registration_number)
+        self.registration_jurisdiction = self.registration_jurisdiction.strip()
+        self.full_clean()
         return super().save(*args, **kwargs)

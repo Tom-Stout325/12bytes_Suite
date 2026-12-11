@@ -4,7 +4,7 @@ from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.core.paginator import Paginator
 from django.db import transaction
-from django.db.models import Q, Sum
+from django.db.models import Max, Q, Sum
 from django.db.models.deletion import ProtectedError
 from django.http import FileResponse, Http404
 from django.shortcuts import get_object_or_404, redirect
@@ -21,8 +21,11 @@ from assets.financials import (
     operating_expense_breakdown,
     with_equipment_finances,
 )
-from assets.forms import AcquisitionSearchForm, AssetForm, AssetTypeForm
+from assets.forms import AcquisitionSearchForm, AssetTypeForm, EquipmentAssetForm
 from assets.models import Asset, AssetType
+from assets.permissions import (
+    EDIT_ROLES, MANAGEMENT_ROLES, EquipmentWriteMixin, equipment_role, require_equipment_role,
+)
 from ledger.equipment import AssetTransactionPurpose, PURCHASE_POSTINGS, lock_equipment_business
 from ledger.models import RecurringExpense
 
@@ -45,6 +48,8 @@ class EquipmentContextMixin:
         return super().get_context_data(
             equipment_namespace=self.request.resolver_match.namespace,
             moneypro_equipment=self.moneypro,
+            can_edit_equipment=equipment_role(self.request) in EDIT_ROLES,
+            can_manage_equipment=equipment_role(self.request) in MANAGEMENT_ROLES,
             **kwargs,
         )
 
@@ -124,6 +129,7 @@ class AssetDetailView(LoginRequiredMixin, EquipmentContextMixin, DetailView):
     def post(self, request, *args, **kwargs):
         if not self.moneypro or request.POST.get("action") != "archive":
             return self.http_method_not_allowed(request, *args, **kwargs)
+        require_equipment_role(request, MANAGEMENT_ROLES)
         lock_equipment_business(request.business)
         asset = get_object_or_404(self.equipment_queryset(), pk=kwargs["pk"])
         asset.is_active = False
@@ -138,7 +144,8 @@ class AssetDetailView(LoginRequiredMixin, EquipmentContextMixin, DetailView):
 
     def get_queryset(self):
         equipment = self.equipment_queryset().select_related(
-            "asset_type", "aircraft_model", "drone_model", "drone_model__battery_family"
+            "asset_type", "aircraft_model", "drone_model", "drone_model__battery_family",
+            "vehicle", "road_details", "purchase_contact",
         )
         if self.moneypro:
             return with_equipment_finances(
@@ -154,7 +161,24 @@ class AssetDetailView(LoginRequiredMixin, EquipmentContextMixin, DetailView):
             tab = self.request.GET.get("tab", "overview")
             if tab not in {"overview", "expenses", "documents", "depreciation"}:
                 tab = "overview"
-            ctx.update(tab=tab, year=year)
+            asset = self.object
+            vehicle = getattr(asset, "vehicle", None)
+            if vehicle and vehicle.business_id != business.pk:
+                vehicle = None
+            road = getattr(asset, "road_details", None)
+            if road and road.business_id != business.pk:
+                road = None
+            ctx.update(tab=tab, year=year, linked_vehicle=vehicle, road_details=road)
+            if vehicle and tab == "overview":
+                ctx["vehicle_odometer"] = vehicle.miles_entries.filter(
+                    business=business, date__year=year,
+                ).aggregate(latest=Max("end"))["latest"]
+            if tab == "depreciation":
+                from reports.capital_tax import section179_asset_details
+
+                ctx["section179_claim"] = section179_asset_details(business=business, asset=asset)
+                if vehicle:
+                    ctx["vehicle_tax_year"] = vehicle.years.filter(business=business, year=year).first()
             transactions = linked_transactions(business).filter(asset=self.object)
             selected = transactions.filter(date__year=year)
             if tab == "overview":
@@ -241,7 +265,7 @@ class AssetDetailView(LoginRequiredMixin, EquipmentContextMixin, DetailView):
         return ctx
 
 
-class LinkEquipmentPurchaseView(LoginRequiredMixin, EquipmentContextMixin, TemplateView):
+class LinkEquipmentPurchaseView(LoginRequiredMixin, EquipmentWriteMixin, EquipmentContextMixin, TemplateView):
     template_name = "assets/assets/link_equipment_purchase.html"
 
     def get_asset(self, *, lock=False):
@@ -325,9 +349,9 @@ class EquipmentReceiptView(LoginRequiredMixin, EquipmentContextMixin, DetailView
             raise Http404("Receipt unavailable.") from error
 
 
-class AssetCreateView(LoginRequiredMixin, EquipmentContextMixin, CreateView):
+class AssetCreateView(LoginRequiredMixin, EquipmentWriteMixin, EquipmentContextMixin, CreateView):
     model = Asset
-    form_class = AssetForm
+    form_class = EquipmentAssetForm
     template_name = "assets/assets/asset_form.html"
 
     def get_initial(self):
@@ -339,8 +363,10 @@ class AssetCreateView(LoginRequiredMixin, EquipmentContextMixin, CreateView):
         kwargs = super().get_form_kwargs()
         kwargs["business"] = self.request.business
         kwargs["general_equipment"] = self.moneypro
+        kwargs["can_manage"] = equipment_role(self.request) in MANAGEMENT_ROLES
         return kwargs
 
+    @transaction.atomic
     def form_valid(self, form):
         form.instance.business = self.request.business
         resp = super().form_valid(form)
@@ -356,9 +382,9 @@ class AssetCreateView(LoginRequiredMixin, EquipmentContextMixin, CreateView):
         return self.equipment_url("asset_detail", pk=self.object.pk)
 
 
-class AssetUpdateView(LoginRequiredMixin, EquipmentContextMixin, UpdateView):
+class AssetUpdateView(LoginRequiredMixin, EquipmentWriteMixin, EquipmentContextMixin, UpdateView):
     model = Asset
-    form_class = AssetForm
+    form_class = EquipmentAssetForm
     template_name = "assets/assets/asset_form.html"
 
     @transaction.atomic
@@ -373,6 +399,7 @@ class AssetUpdateView(LoginRequiredMixin, EquipmentContextMixin, UpdateView):
         kwargs = super().get_form_kwargs()
         kwargs["business"] = self.request.business
         kwargs["general_equipment"] = self.moneypro
+        kwargs["can_manage"] = equipment_role(self.request) in MANAGEMENT_ROLES
         return kwargs
 
     def form_valid(self, form):
@@ -389,7 +416,8 @@ class AssetUpdateView(LoginRequiredMixin, EquipmentContextMixin, UpdateView):
         return self.equipment_url("asset_detail", pk=self.object.pk)
 
 
-class AssetDeleteView(LoginRequiredMixin, EquipmentContextMixin, DeleteView):
+class AssetDeleteView(LoginRequiredMixin, EquipmentWriteMixin, EquipmentContextMixin, DeleteView):
+    equipment_roles = MANAGEMENT_ROLES
     http_method_names = ["get", "post", "head", "options"]
     model = Asset
     template_name = "assets/assets/asset_confirm_delete.html"
@@ -408,7 +436,10 @@ class AssetDeleteView(LoginRequiredMixin, EquipmentContextMixin, DeleteView):
                     return redirect(detail_url)
                 response = super().form_valid(form)
         except ProtectedError:
-            messages.error(self.request, "This equipment is linked to financial records. Mark it inactive to retain those links.")
+            if hasattr(self.object, "vehicle"):
+                messages.error(self.request, "Unlink the vehicle before deleting this equipment.")
+            else:
+                messages.error(self.request, "This equipment is linked to financial records. Mark it inactive to retain those links.")
             return redirect(detail_url)
         messages.success(self.request, "Equipment deleted.")
         return response
@@ -426,7 +457,8 @@ class AssetTypeListView(LoginRequiredMixin, EquipmentContextMixin, ListView):
         return AssetType.objects.filter(business=self.request.business).order_by("sort_order", "name")
 
 
-class AssetTypeCreateView(LoginRequiredMixin, EquipmentContextMixin, CreateView):
+class AssetTypeCreateView(LoginRequiredMixin, EquipmentWriteMixin, EquipmentContextMixin, CreateView):
+    equipment_roles = MANAGEMENT_ROLES
     model = AssetType
     form_class = AssetTypeForm
     template_name = "assets/types/asset_type_form.html"
@@ -441,7 +473,8 @@ class AssetTypeCreateView(LoginRequiredMixin, EquipmentContextMixin, CreateView)
         return self.equipment_url("asset_type_list")
 
 
-class AssetTypeUpdateView(LoginRequiredMixin, EquipmentContextMixin, UpdateView):
+class AssetTypeUpdateView(LoginRequiredMixin, EquipmentWriteMixin, EquipmentContextMixin, UpdateView):
+    equipment_roles = MANAGEMENT_ROLES
     model = AssetType
     form_class = AssetTypeForm
     template_name = "assets/types/asset_type_form.html"
@@ -458,7 +491,8 @@ class AssetTypeUpdateView(LoginRequiredMixin, EquipmentContextMixin, UpdateView)
         return self.equipment_url("asset_type_list")
 
 
-class AssetTypeDeleteView(LoginRequiredMixin, EquipmentContextMixin, DeleteView):
+class AssetTypeDeleteView(LoginRequiredMixin, EquipmentWriteMixin, EquipmentContextMixin, DeleteView):
+    equipment_roles = MANAGEMENT_ROLES
     model = AssetType
     template_name = "assets/types/asset_type_confirm_delete.html"
 

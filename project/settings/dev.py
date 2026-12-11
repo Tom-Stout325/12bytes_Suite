@@ -1,4 +1,6 @@
 # project/settings/dev.py
+from django.core.management.utils import get_random_secret_key
+
 from .base import *  # noqa: F403
 from .base import env  # noqa: F401
 
@@ -6,7 +8,9 @@ from .base import env  # noqa: F401
 # Core dev toggles
 # ------------------------------------------------------------------------------
 DEBUG = True
-SECRET_KEY = env("SECRET_KEY", default=SECRET_KEY)  # noqa: F405
+SECRET_KEY = env("SECRET_KEY", default="")
+if not SECRET_KEY.strip():
+    SECRET_KEY = get_random_secret_key()
 
 ALLOWED_HOSTS = env.list("ALLOWED_HOSTS", default=["127.0.0.1", "localhost"])
 

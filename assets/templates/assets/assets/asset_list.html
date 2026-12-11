@@ -16,9 +16,9 @@
       <a class="btn btn-outline-secondary" href="{% url equipment_namespace|add:":asset_type_list" %}">
         <i class="fa-solid fa-tags me-1"></i> Equipment Types
       </a>
-      <a class="btn btn-brand" href="{% url equipment_namespace|add:":asset_create" %}">
+      {% if can_edit_equipment %}<a class="btn btn-brand" href="{% url equipment_namespace|add:":asset_create" %}">
         <i class="fa-solid fa-plus me-1"></i> Add Equipment
-      </a>
+      </a>{% endif %}
 
       {% if show_all %}
         <a class="btn btn-outline-secondary" href="?{% if type_filter %}type={{ type_filter|urlencode }}{% endif %}">Show Active Equipment</a>
@@ -134,12 +134,12 @@
                       <a class="btn btn-sm btn-outline-primary" href="{% url equipment_namespace|add:":asset_detail" a.pk %}" title="View">
                         <i class="fa-solid fa-eye"></i>
                       </a>
-                      <a class="btn btn-sm btn-outline-secondary" href="{% url equipment_namespace|add:":asset_update" a.pk %}" title="Edit">
+                      {% if can_edit_equipment %}<a class="btn btn-sm btn-outline-secondary" href="{% url equipment_namespace|add:":asset_update" a.pk %}" title="Edit">
                         <i class="fa-solid fa-pen-to-square"></i>
-                      </a>
-                      <a class="btn btn-sm btn-outline-danger" href="{% url equipment_namespace|add:":asset_delete" a.pk %}" title="Delete">
+                      </a>{% endif %}
+                      {% if can_manage_equipment %}<a class="btn btn-sm btn-outline-danger" href="{% url equipment_namespace|add:":asset_delete" a.pk %}" title="Delete">
                         <i class="fa-solid fa-trash"></i>
-                      </a>
+                      </a>{% endif %}
                     </td>
                   </tr>
                 {% endfor %}
@@ -152,9 +152,9 @@
         <div class="p-4">
           <div class="text-muted">No equipment found.</div>
           <div class="mt-2">
-            <a class="btn btn-brand" href="{% url equipment_namespace|add:":asset_create" %}">
+            {% if can_edit_equipment %}<a class="btn btn-brand" href="{% url equipment_namespace|add:":asset_create" %}">
               <i class="fa-solid fa-plus me-1"></i> Add your first Equipment
-            </a>
+            </a>{% endif %}
           </div>
         </div>
       {% endif %}

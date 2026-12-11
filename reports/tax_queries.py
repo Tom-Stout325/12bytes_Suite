@@ -1,3 +1,5 @@
+"""Legacy date-range expense helper. Annual tax consumers use reports.schedule_c."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass

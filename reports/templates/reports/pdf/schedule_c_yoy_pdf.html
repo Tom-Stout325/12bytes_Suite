@@ -51,6 +51,8 @@
   </style>
 </head>
 <body>
+  {% include "reports/_tax_review_notice.html" with tax_pdf=True %}
+  {% include "reports/_calculated_yoy.html" %}
   <div class="center">
     {% if logo_src %}<img class="logo" src="{{ logo_src }}" alt="Logo" />{% endif %}
     <div class="title">Operating Expenses</div>

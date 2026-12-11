@@ -8,6 +8,10 @@ from typing import Literal
 from django.db.models import Q
 
 from ledger.models import Category, SubCategory, Transaction
+from ledger.reporting_treatment import book_posting_issues
+from vehicles.tax_calculation import ReviewItem, VehicleTaxResult, calculate_vehicle_tax
+
+from .capital_tax import CapitalTaxResult, reconcile_capital_tax
 
 
 # Key -> pretty label (PDF/UI)
@@ -80,6 +84,7 @@ class BreakdownRow:
     sub_cat: str
     sub_cat_slug: str
     amount_total: Decimal
+    calculated: bool = False
 
     # Backward-compat for templates that still reference deductible_total
     @property
@@ -113,6 +118,7 @@ def build_schedule_c_yoy(
     ending_year: int,
     meals_rate: Decimal = Decimal("0.50"),
     mode: Literal["tax", "books"] = "tax",
+    reports: dict[int, ScheduleCReport] | None = None,
 ) -> tuple[list[int], list[YoYLineRow], dict[int, Decimal], Decimal]:
     """3-year YoY totals by Schedule C line (Operating Expenses)."""
 
@@ -123,7 +129,10 @@ def build_schedule_c_yoy(
     year_totals: dict[int, Decimal] = {y: Decimal("0.00") for y in years}
 
     for y in years:
-        lines, grand = build_schedule_c_lines(business=business, year=y, meals_rate=meals_rate, mode=mode)
+        report = reports[y] if reports is not None else build_schedule_c_report(
+            business=business, year=y, meals_rate=meals_rate, mode=mode,
+        )
+        lines, grand = report.lines, report.total
         year_totals[y] = grand
         m: dict[str, Decimal] = {}
         for ln in lines:
@@ -145,12 +154,17 @@ def build_schedule_c_yoy(
     return years, rows, year_totals, grand_total
 
 
-def build_schedule_c_lines(
+def _expense_buckets(
     *,
     business,
     year: int,
     meals_rate: Decimal = Decimal("0.50"),
     mode: Literal["tax", "books"] = "tax",
+    excluded_posting_ids=(),
+    legacy_fuel: bool = False,
+    enforce_integrity: bool = True,
+    vehicle_results: tuple[VehicleTaxResult, ...] = (),
+    section179_amount: Decimal = Decimal("0.00"),
 ) -> tuple[list[LineRow], Decimal]:
     """Operating Expenses.
 
@@ -158,7 +172,7 @@ def build_schedule_c_lines(
     - mode="tax": deductible Schedule C view
       - meals 50% (by deduction_rule=MEALS_50 *or* slug meals / *-meals)
       - nondeductible subcategories excluded
-      - gas/fuel included only when transport_type indicates rental car
+      - legacy comparison can reproduce the former rental-only fuel heuristic
     - mode="books": actual expenses (no deduction rules)
       - meals 100%
       - gas/fuel included regardless of transport_type
@@ -190,8 +204,14 @@ def build_schedule_c_lines(
         )
     )
 
+    if mode == "tax" and enforce_integrity:
+        qs = qs.filter(
+            category__business=business, subcategory__business=business,
+            category__category_type=Category.CategoryType.EXPENSE,
+        )
+
     # line_key -> subcat_id -> Decimal
-    buckets: dict[str, dict[int, dict[str, object]]] = {}
+    buckets: dict[str, dict[int | str, dict[str, object]]] = {}
 
     for t in qs.iterator(chunk_size=2000):
         sc: SubCategory = t.subcategory
@@ -203,9 +223,11 @@ def build_schedule_c_lines(
 
         amt = t.effective_amount
 
+        if t.pk in excluded_posting_ids:
+            continue
+
         if mode == "tax":
-            # Gas/Fuel: rental cars only
-            if _is_gas_like(sc) and (not _transport_is_rental(t)):
+            if legacy_fuel and _is_gas_like(sc) and not _transport_is_rental(t):
                 continue
 
             rule = (sc.deduction_rule or SubCategory.DeductionRule.FULL)
@@ -229,6 +251,30 @@ def build_schedule_c_lines(
             entry = per_line[sc.id]
 
         entry["total"] = (entry["total"] or Decimal("0.00")) + amt
+
+    for result in vehicle_results:
+        computed = {
+            Category.ScheduleCLine.CAR_TRUCK: ("Standard mileage", result.mileage_deduction or Decimal("0.00")),
+            Category.ScheduleCLine.INTEREST_OTHER: (
+                "Annual vehicle loan interest", result.eligible_interest if result.interest_source == "manual_paid_interest" else Decimal("0.00"),
+            ),
+        }
+        for line, amount in result.schedule_c_lines.items():
+            label, calculated = computed.get(line, ("", Decimal("0.00")))
+            for key, name, value, is_calculated in (
+                ("vehicle-postings", "Allowable vehicle Ledger expenses", amount - calculated, False),
+                (label, label, calculated, True),
+            ):
+                if value:
+                    entry = buckets.setdefault(line, {}).setdefault(
+                        key, {"name": name, "slug": "", "total": Decimal("0.00"), "calculated": is_calculated},
+                    )
+                    entry["total"] += value
+
+    if section179_amount:
+        buckets.setdefault(Category.ScheduleCLine.DEPRECIATION, {})["section-179"] = {
+            "name": "Reconciled Section 179", "slug": "", "total": section179_amount, "calculated": True,
+        }
 
     # Build ordered LineRow list
     lines: list[LineRow] = []
@@ -258,11 +304,12 @@ def build_schedule_c_lines(
                     sub_cat=str(data.get("name") or ""),
                     sub_cat_slug=str(data.get("slug") or ""),
                     amount_total=total,
+                    calculated=bool(data.get("calculated")),
                 )
             )
             line_total += total
 
-        if line_total == 0:
+        if not breakdown or (not line_total and (mode == "books" or legacy_fuel)):
             continue
 
         grand += line_total
@@ -276,3 +323,71 @@ def build_schedule_c_lines(
         )
 
     return lines, grand
+
+
+@dataclass(frozen=True)
+class ScheduleCReport:
+    year: int
+    lines: list[LineRow]
+    total: Decimal
+    net_revenue: Decimal | None
+    vehicles: tuple[VehicleTaxResult, ...]
+    capital: CapitalTaxResult | None = None
+    book_issues: tuple[tuple[int | None, ReviewItem], ...] = ()
+
+
+def _tax_revenue(business, year, excluded_posting_ids, *, enforce_integrity=True):
+    lines = Category.ScheduleCLine
+    zero = Decimal("0.00")
+    total = zero
+    incomes = Transaction.objects.filter(
+        business=business, date__year=year, trans_type=Transaction.TransactionType.INCOME,
+        category__business=business, subcategory__business=business,
+        category__tax_reports=True, subcategory__tax_enabled=True,
+    ).select_related("category", "subcategory__category")
+    if enforce_integrity:
+        incomes = incomes.filter(category__category_type=Category.CategoryType.INCOME)
+    for tx in incomes.iterator(chunk_size=2000):
+        if tx.pk in excluded_posting_ids:
+            continue
+        if tx.subcategory.deduction_rule == SubCategory.DeductionRule.NONDEDUCTIBLE:
+            continue
+        line = tx.subcategory.schedule_c_line or tx.subcategory.category.schedule_c_line
+        # Ledger stores returns as signed income reversals.
+        amount = tx.effective_amount
+        total += -amount if not enforce_integrity and line == lines.RETURNS_ALLOWANCES else amount
+    return total
+
+
+def build_schedule_c_report(*, business, year, meals_rate=Decimal("0.50"), mode="tax", reconcile_capital=True):
+    vehicles = calculate_vehicle_tax(business=business, year=year) if mode == "tax" and business else ()
+    ids = {posting.posting_id for result in vehicles for posting in result.postings}
+    capital = reconcile_capital_tax(business=business, year=year, vehicle_results=vehicles) if (
+        reconcile_capital and mode == "tax" and business
+    ) else None
+    if capital:
+        ids |= capital.excluded_ids
+        accepted = {row["source_posting_id"] for row in capital.rows if row["source_posting_id"]}
+        for vehicle in vehicles:
+            vehicle.review = [
+                item for item in vehicle.review
+                if item.code != "depreciation_review" or item.posting_id not in accepted
+            ]
+    lines, total = _expense_buckets(
+        business=business, year=year, meals_rate=meals_rate, mode=mode,
+        excluded_posting_ids=ids, vehicle_results=vehicles, enforce_integrity=reconcile_capital,
+        section179_amount=capital.allowable_amount if capital else Decimal("0.00"),
+    )
+    revenue = _tax_revenue(business, year, ids, enforce_integrity=reconcile_capital) if mode == "tax" and business else None
+    issues = tuple(book_posting_issues(business=business, year=year)) if capital else ()
+    return ScheduleCReport(year, lines, total, revenue, vehicles, capital, issues)
+
+
+def build_schedule_c_lines(*, business, year, meals_rate=Decimal("0.50"), mode="tax"):
+    report = build_schedule_c_report(business=business, year=year, meals_rate=meals_rate, mode=mode)
+    return report.lines, report.total
+
+
+def build_legacy_schedule_c_lines(*, business, year):
+    """Read-only historical comparison, with the former fuel heuristic."""
+    return _expense_buckets(business=business, year=year, legacy_fuel=True, enforce_integrity=False)

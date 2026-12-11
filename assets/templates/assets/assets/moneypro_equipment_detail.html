@@ -12,8 +12,9 @@
       <span class="badge text-bg-light border">{% if asset.is_flightplan_equipment %}FlightPlan{% else %}MoneyPro only{% endif %}</span>
     </div>
     <div class="d-flex flex-wrap gap-2">
-      {% if asset.is_active %}<a class="btn btn-brand" href="{% url 'ledger:transaction_create' %}?asset={{ asset.pk }}">Add Expense</a>{% endif %}
-      <a class="btn btn-outline-secondary" href="{% url 'moneypro_equipment:asset_update' asset.pk %}">Edit</a>
+      {% if can_edit_equipment and asset.is_active %}<a class="btn btn-brand" href="{% url 'ledger:transaction_create' %}?asset={{ asset.pk }}">Add Expense</a>{% endif %}
+      {% if can_edit_equipment %}<a class="btn btn-outline-secondary" href="{% url 'moneypro_equipment:asset_update' asset.pk %}">Edit</a>{% endif %}
+      {% if can_manage_equipment %}
       <div class="dropdown">
         <button class="btn btn-outline-secondary dropdown-toggle" type="button" data-bs-toggle="dropdown" aria-expanded="false">Actions</button>
         <ul class="dropdown-menu dropdown-menu-end">
@@ -23,6 +24,7 @@
           <li><a class="dropdown-item text-danger" href="{% url 'moneypro_equipment:asset_delete' asset.pk %}">Delete equipment</a></li>
         </ul>
       </div>
+      {% endif %}
     </div>
   </header>
 
@@ -74,7 +76,7 @@
     <section class="card card-body mb-3" aria-labelledby="acquisition-reconciliation">
       <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
         <h2 id="acquisition-reconciliation" class="h6 mb-0">Acquisition reconciliation</h2>
-        <a class="btn btn-outline-secondary btn-sm" href="{% url 'moneypro_equipment:link_purchase' asset.pk %}">Link Existing Purchase</a>
+        {% if can_edit_equipment %}<a class="btn btn-outline-secondary btn-sm" href="{% url 'moneypro_equipment:link_purchase' asset.pk %}">Link Existing Purchase</a>{% endif %}
       </div>
       <p class="fw-semibold">{{ reconciliation.status }}</p>
       <dl class="row g-2 mb-0">
@@ -125,18 +127,53 @@
     {% endif %}
     {% include "assets/assets/_moneypro_operating_breakdown.html" %}
     <section class="card card-body">
-      <h2 class="h6">Equipment details</h2>
+      <h2 class="h6">Equipment identification</h2>
       <dl class="row mb-0">
         <dt class="col-sm-4">Equipment type</dt><dd class="col-sm-8">{{ asset.asset_type.name }}</dd>
         {% if asset.manufacturer %}<dt class="col-sm-4">Manufacturer</dt><dd class="col-sm-8">{{ asset.manufacturer }}</dd>{% endif %}
         {% if asset.model %}<dt class="col-sm-4">Model</dt><dd class="col-sm-8">{{ asset.model }}</dd>{% endif %}
-        <dt class="col-sm-4">Purchase date</dt><dd class="col-sm-8">{{ asset.purchase_date|date:"M j, Y" }}</dd>
+        {% if linked_vehicle %}
+          <dt class="col-sm-4">Model year (Vehicles)</dt><dd class="col-sm-8">{{ linked_vehicle.year|default_if_none:"—" }}</dd>
+        {% elif asset.model_year %}
+          <dt class="col-sm-4">Model year</dt><dd class="col-sm-8">{{ asset.model_year }}</dd>
+        {% endif %}
         {% if asset.serial_number %}<dt class="col-sm-4">Serial number</dt><dd class="col-sm-8 text-break">{{ asset.serial_number }}</dd>{% endif %}
         {% if asset.faa_registration %}<dt class="col-sm-4">FAA registration</dt><dd class="col-sm-8">{{ asset.faa_registration }}</dd>{% endif %}
         {% if asset.disposed_date %}<dt class="col-sm-4">Disposal date</dt><dd class="col-sm-8">{{ asset.disposed_date|date:"M j, Y" }}</dd>{% endif %}
         {% if asset.notes %}<dt class="col-sm-4">Notes</dt><dd class="col-sm-8">{{ asset.notes|linebreaksbr }}</dd>{% endif %}
       </dl>
     </section>
+    <section class="card card-body mt-3">
+      <h2 class="h6">Ownership and acquisition</h2>
+      <dl class="row mb-0">
+        <dt class="col-sm-4">Legal ownership</dt><dd class="col-sm-8">{{ asset.get_legal_ownership_type_display }}</dd>
+        <dt class="col-sm-4">Business use (informational)</dt><dd class="col-sm-8">{% if asset.business_use_percentage is not None %}{{ asset.business_use_percentage }}%{% else %}Unspecified{% endif %}</dd>
+        <dt class="col-sm-4">Acquisition condition</dt><dd class="col-sm-8">{{ asset.get_acquisition_condition_display }}</dd>
+        <dt class="col-sm-4">Purchase date</dt><dd class="col-sm-8">{{ asset.purchase_date|date:"M j, Y" }}</dd>
+        <dt class="col-sm-4">Purchase price</dt><dd class="col-sm-8">{{ asset.purchase_price|money }}</dd>
+        {% if asset.purchase_contact and asset.purchase_contact.business_id == asset.business_id %}
+          <dt class="col-sm-4">Seller contact</dt><dd class="col-sm-8">{{ asset.purchase_contact }}</dd>
+        {% endif %}
+        {% if asset.seller_name %}<dt class="col-sm-4">Seller name</dt><dd class="col-sm-8">{{ asset.seller_name }}</dd>{% endif %}
+        {% if asset.warranty_expiration %}<dt class="col-sm-4">Warranty expiration</dt><dd class="col-sm-8">{{ asset.warranty_expiration|date:"M j, Y" }}</dd>{% endif %}
+      </dl>
+    </section>
+    {% if linked_vehicle or road_details %}
+    <section class="card card-body mt-3">
+      <h2 class="h6">Road equipment details</h2>
+      <dl class="row mb-0">
+        {% if linked_vehicle %}
+          <dt class="col-sm-4">Associated vehicle</dt><dd class="col-sm-8"><a href="{% url 'vehicles:vehicle_detail' linked_vehicle.pk %}?year={{ year }}">{{ linked_vehicle.label }}</a></dd>
+          <dt class="col-sm-4">Plate (Vehicles)</dt><dd class="col-sm-8">{{ linked_vehicle.plate|default:"—" }}</dd>
+          <dt class="col-sm-4">{{ year }} logged odometer (Vehicles)</dt><dd class="col-sm-8">{{ vehicle_odometer|default_if_none:"—" }}</dd>
+        {% elif road_details.registration_number %}
+          <dt class="col-sm-4">Road registration number</dt><dd class="col-sm-8">{{ road_details.registration_number }}</dd>
+        {% endif %}
+        {% if road_details.vin %}<dt class="col-sm-4">VIN</dt><dd class="col-sm-8 text-break">{{ road_details.vin }}</dd>{% endif %}
+        {% if road_details.registration_jurisdiction %}<dt class="col-sm-4">Registration jurisdiction</dt><dd class="col-sm-8">{{ road_details.registration_jurisdiction }}</dd>{% endif %}
+      </dl>
+    </section>
+    {% endif %}
   {% elif tab == "expenses" %}
     {% include "assets/assets/_moneypro_activity.html" %}
   {% elif tab == "documents" %}
@@ -144,7 +181,7 @@
       <h2 class="card-header h6 mb-0">Purchase receipt</h2>
       <div class="card-body">
         {% if asset.receipt %}<a href="{% url 'moneypro_equipment:asset_receipt' asset.pk %}">Download purchase receipt</a>
-        {% else %}<a href="{% url 'moneypro_equipment:asset_update' asset.pk %}">Add a purchase receipt</a>{% endif %}
+        {% elif can_edit_equipment %}<a href="{% url 'moneypro_equipment:asset_update' asset.pk %}">Add a purchase receipt</a>{% else %}No purchase receipt.{% endif %}
       </div>
     </section>
     <section class="card">
@@ -162,14 +199,25 @@
   {% else %}
     <section class="card card-body">
       <h2 class="h6">Recorded depreciation details</h2>
-      <p class="small text-muted">This section shows recorded depreciation settings.</p>
+      {% if linked_vehicle %}
+        <p>Vehicle deduction treatment is managed by tax year in <a href="{% url 'vehicles:vehicle_detail' linked_vehicle.pk %}?year={{ year }}">Vehicles</a>. Equipment registration does not establish eligibility for a separate depreciation deduction.</p>
+        <p class="mb-0"><strong>{{ year }} deduction method</strong> · {% if vehicle_tax_year.deduction_method_confirmed %}{{ vehicle_tax_year.get_deduction_method_display }}{% elif vehicle_tax_year %}Annual method unconfirmed{% else %}No annual record{% endif %}</p>
+      {% else %}
       <dl class="row mb-0">
         <dt class="col-sm-5">Recorded acquisition cost</dt><dd class="col-sm-7">{{ asset.purchase_price|money }}</dd>
         <dt class="col-sm-5">Placed in service</dt><dd class="col-sm-7">{{ asset.placed_in_service_date|date:"M j, Y"|default:"—" }}</dd>
-        <dt class="col-sm-5">Depreciation method</dt><dd class="col-sm-7">{{ asset.get_depreciation_method_display }}</dd>
+        <dt class="col-sm-5">Depreciation method</dt><dd class="col-sm-7">{{ asset.get_depreciation_method_display|default:"Unspecified" }}</dd>
         <dt class="col-sm-5">Useful life</dt><dd class="col-sm-7">{{ asset.useful_life_years }} years</dd>
-        <dt class="col-sm-5">Section 179 amount</dt><dd class="col-sm-7">{% if asset.section_179_amount != None %}{{ asset.section_179_amount|money }}{% else %}—{% endif %}</dd>
       </dl>
+      {% endif %}
+      {% if section179_claim or not linked_vehicle %}
+        <dl class="row mb-0 mt-3">
+          {% include "reports/_section179_claim_fields.html" with equipment=asset %}
+        </dl>
+        {% if can_manage_equipment and section179_claim %}
+          <a href="{% url 'reports:section179_review' asset.pk %}?from=equipment&amp;year={{ year }}">Review Section 179 evidence</a>
+        {% endif %}
+      {% endif %}
     </section>
   {% endif %}
 </div>

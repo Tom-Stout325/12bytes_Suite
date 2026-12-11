@@ -94,11 +94,8 @@ def export_transactions_csv(request: HttpRequest) -> HttpResponse:
     Transaction = _find_unique_model_by_classnames(["Transaction"])  # type: ignore
     qs = _business_scoped_queryset(request, Transaction).order_by(*_default_ordering(Transaction))
 
-    extras = []
-    if hasattr(Transaction, "deductible_amount"):
-        extras.append(col_fn("deductible_amount", lambda t: getattr(t, "deductible_amount", "")))
-
-    spec = _spec_for(Transaction, "transactions", extras)
+    # Allowable annual vehicle deductions belong in tax reports.
+    spec = _spec_for(Transaction, "transactions")
     return export_queryset_csv(request=request, queryset=qs, spec=spec)
 
 

@@ -1,5 +1,6 @@
 # project/settings/base.py
 from __future__ import annotations
+import os
 from pathlib import Path
 import environ
 
@@ -13,7 +14,6 @@ BASE_DIR = Path(__file__).resolve().parent.parent.parent  # .../project/
 # ------------------------------------------------------------------------------
 env = environ.Env(
     DEBUG=(bool, False),
-    SECRET_KEY=(str, "x#7%9A!tR@3vC^$pE2&Jm6W+K=Zs)8H0YwL4F_dqU*QG1B"),
     ALLOWED_HOSTS=(list, []),
 )
 
@@ -23,13 +23,12 @@ ENV_LOCAL_FILE = BASE_DIR / ".env.local"
 if ENV_FILE.exists():
     environ.Env.read_env(str(ENV_FILE))
 
-if ENV_LOCAL_FILE.exists():
+if os.environ.get("DJANGO_SETTINGS_MODULE") == "project.settings.dev" and ENV_LOCAL_FILE.exists():
     environ.Env.read_env(str(ENV_LOCAL_FILE), overwrite=True)
 
 # ------------------------------------------------------------------------------
 # Core Security / Debug
 # ------------------------------------------------------------------------------
-SECRET_KEY = env("SECRET_KEY")
 DEBUG = env("DEBUG")
 ALLOWED_HOSTS = env.list("ALLOWED_HOSTS", default=[])
 

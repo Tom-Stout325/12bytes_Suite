@@ -1,3 +1,5 @@
+from .models import Transaction
+from .vehicle_tax_views import VehicleTaxDecisionView
 from django.urls import path
 from .views import (
     TransactionListView,
@@ -37,6 +39,7 @@ urlpatterns = [
     path("transactions/new/", TransactionCreateView.as_view(), name="transaction_create"),
     path("transactions/<int:pk>/", TransactionDetailView.as_view(), name="transaction_detail"),
     path("transactions/<int:pk>/edit/", TransactionUpdateView.as_view(), name="transaction_update"),
+    path("transactions/<int:pk>/vehicle-tax/", VehicleTaxDecisionView.as_view(target_model=Transaction), name="transaction_vehicle_tax"),
     path("transactions/<int:pk>/delete/", TransactionDeleteView.as_view(), name="transaction_delete"),
 
     path("recurring-expenses/", RecurringExpenseListView.as_view(), name="recurring_expense_list"),
@@ -55,6 +58,7 @@ urlpatterns = [
     path("subcategories/<int:pk>/edit/", SubCategoryUpdateView.as_view(), name="subcategory_update"),
     path("subcategories/<int:pk>/delete/", SubCategoryDeleteView.as_view(), name="subcategory_delete"),
 
+    path("subcategories/<int:pk>/vehicle-tax/", VehicleTaxDecisionView.as_view(), name="subcategory_vehicle_tax"),
     path("subcategories/<int:pk>/requirements/", subcategory_requirements, name="subcategory_requirements"),
 
     path("teams/", TeamListView.as_view(), name="team_list"),

@@ -7,6 +7,7 @@ from django.core.exceptions import ValidationError
 from django.db import IntegrityError
 from django.db import transaction as db_transaction
 from django.db.models import Q
+from django.db.models.deletion import ProtectedError
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect
 from django.urls import reverse, reverse_lazy
@@ -30,6 +31,7 @@ from .forms import (
 
 
 from assets.models import Asset
+from assets.permissions import EDIT_ROLES, MANAGEMENT_ROLES, equipment_role, require_equipment_role
 
 from .equipment import AssetTransactionPurpose, lock_equipment_business
 
@@ -43,6 +45,12 @@ from .models import (
     Job,
 )
 from .services import PurchaseAlreadySaved, completed_equipment_purchase, save_transaction_with_optional_asset
+
+
+class LedgerPostingWriteMixin:
+    def dispatch(self, request, *args, **kwargs):
+        require_equipment_role(request, EDIT_ROLES)
+        return super().dispatch(request, *args, **kwargs)
 
 
 class TransactionListView(LoginRequiredMixin, ListView):
@@ -115,7 +123,7 @@ class TransactionListView(LoginRequiredMixin, ListView):
         return ctx
 
 
-class TransactionCreateView(LoginRequiredMixin, CreateView):
+class TransactionCreateView(LoginRequiredMixin, LedgerPostingWriteMixin, CreateView):
     model = Transaction
     form_class = TransactionForm
     template_name = "ledger/transactions/transaction_form.html"
@@ -172,6 +180,8 @@ class TransactionCreateView(LoginRequiredMixin, CreateView):
         return redirect("ledger:transaction_list")
 
     def post(self, request, *args, **kwargs):
+        if request.POST.get("equipment_mode") == "new" or request.POST.get("asset"):
+            require_equipment_role(request)
         if submission := self.purchase_replay():
             return self.purchase_redirect(submission)
         return super().post(request, *args, **kwargs)
@@ -202,7 +212,7 @@ class TransactionCreateView(LoginRequiredMixin, CreateView):
         return redirect(self.get_success_url())
 
 
-class TransactionUpdateView(LoginRequiredMixin, UpdateView):
+class TransactionUpdateView(LoginRequiredMixin, LedgerPostingWriteMixin, UpdateView):
     model = Transaction
     form_class = TransactionForm
     template_name = "ledger/transactions/transaction_form.html"
@@ -224,6 +234,8 @@ class TransactionUpdateView(LoginRequiredMixin, UpdateView):
         return kwargs
 
     def form_valid(self, form):
+        if {"asset", "asset_transaction_purpose"}.intersection(form.changed_data):
+            require_equipment_role(self.request)
         self.object = save_transaction_with_optional_asset(form=form, business=self.request.business)
         return redirect(self.get_success_url())
 
@@ -239,8 +251,16 @@ class TransactionDetailView(LoginRequiredMixin, DetailView):
             .select_related("category", "subcategory", "team", "contact", "job", "vehicle", "asset")
         )
 
+    def get_context_data(self, **kwargs):
+        from vehicles.tax_calculation import posting_tax_summary
 
-class TransactionDeleteView(LoginRequiredMixin, DeleteView):
+        context = super().get_context_data(**kwargs)
+        context["can_review_vehicle_tax"] = equipment_role(self.request) in MANAGEMENT_ROLES
+        context["vehicle_tax_summary"] = posting_tax_summary(self.object)
+        return context
+
+
+class TransactionDeleteView(LoginRequiredMixin, LedgerPostingWriteMixin, DeleteView):
     model = Transaction
     template_name = "ledger/transactions/transaction_confirm_delete.html"
     success_url = reverse_lazy("ledger:transaction_list")
@@ -248,12 +268,22 @@ class TransactionDeleteView(LoginRequiredMixin, DeleteView):
     @db_transaction.atomic
     def post(self, request, *args, **kwargs):
         lock_equipment_business(request.business)
-        return super().post(request, *args, **kwargs)
+        try:
+            with db_transaction.atomic():
+                return super().post(request, *args, **kwargs)
+        except ProtectedError:
+            messages.error(request, "This transaction is linked to protected records, including any reporting decisions.")
+            return redirect("ledger:transaction_detail", pk=kwargs["pk"])
 
     @db_transaction.atomic
     def delete(self, request, *args, **kwargs):
         lock_equipment_business(request.business)
-        return super().delete(request, *args, **kwargs)
+        try:
+            with db_transaction.atomic():
+                return super().delete(request, *args, **kwargs)
+        except ProtectedError:
+            messages.error(request, "This transaction is linked to protected records, including any reporting decisions.")
+            return redirect("ledger:transaction_detail", pk=kwargs["pk"])
 
     def get_queryset(self):
         transactions = Transaction.objects.filter(business=self.request.business)
@@ -323,7 +353,7 @@ class RecurringExpenseListView(LoginRequiredMixin, ListView):
         return ctx
 
 
-class RecurringExpenseCreateView(LoginRequiredMixin, CreateView):
+class RecurringExpenseCreateView(LoginRequiredMixin, LedgerPostingWriteMixin, CreateView):
     model = RecurringExpense
     form_class = RecurringExpenseForm
     template_name = "ledger/recurring_expenses/recurring_expense_form.html"
@@ -339,7 +369,7 @@ class RecurringExpenseCreateView(LoginRequiredMixin, CreateView):
         return super().form_valid(form)
 
 
-class RecurringExpenseUpdateView(LoginRequiredMixin, UpdateView):
+class RecurringExpenseUpdateView(LoginRequiredMixin, LedgerPostingWriteMixin, UpdateView):
     model = RecurringExpense
     form_class = RecurringExpenseForm
     template_name = "ledger/recurring_expenses/recurring_expense_form.html"
@@ -358,7 +388,7 @@ class RecurringExpenseUpdateView(LoginRequiredMixin, UpdateView):
         return super().form_valid(form)
 
 
-class RecurringExpenseDeleteView(LoginRequiredMixin, DeleteView):
+class RecurringExpenseDeleteView(LoginRequiredMixin, LedgerPostingWriteMixin, DeleteView):
     model = RecurringExpense
     template_name = "ledger/recurring_expenses/recurring_expense_confirm_delete.html"
     success_url = reverse_lazy("ledger:recurring_expense_list")
@@ -372,6 +402,7 @@ def process_recurring_expenses(request):
     if request.method != "POST":
         return redirect("ledger:recurring_expense_list")
 
+    require_equipment_role(request, EDIT_ROLES)
     from datetime import date
     from django.utils import timezone
 
@@ -573,7 +604,7 @@ class SubCategoryListView(LoginRequiredMixin, ListView):
 
 
 
-class SubCategoryCreateView(LoginRequiredMixin, CreateView):
+class SubCategoryCreateView(LoginRequiredMixin, LedgerPostingWriteMixin, CreateView):
     model = SubCategory
     form_class = SubCategoryForm
     template_name = "ledger/subcategories/subcategory_form.html"
@@ -589,7 +620,7 @@ class SubCategoryCreateView(LoginRequiredMixin, CreateView):
         return super().form_valid(form)
 
 
-class SubCategoryUpdateView(LoginRequiredMixin, UpdateView):
+class SubCategoryUpdateView(LoginRequiredMixin, LedgerPostingWriteMixin, UpdateView):
     model = SubCategory
     form_class = SubCategoryForm
     template_name = "ledger/subcategories/subcategory_form.html"
@@ -607,8 +638,13 @@ class SubCategoryUpdateView(LoginRequiredMixin, UpdateView):
         form.instance.business = self.request.business
         return super().form_valid(form)
 
+    def get_context_data(self, **kwargs):
+        return super().get_context_data(
+            can_review_vehicle_tax=equipment_role(self.request) in MANAGEMENT_ROLES, **kwargs,
+        )
 
-class SubCategoryDeleteView(LoginRequiredMixin, DeleteView):
+
+class SubCategoryDeleteView(LoginRequiredMixin, LedgerPostingWriteMixin, DeleteView):
     model = SubCategory
     template_name = "ledger/subcategories/subcategory_confirm_delete.html"
     success_url = reverse_lazy("ledger:subcategory_list")

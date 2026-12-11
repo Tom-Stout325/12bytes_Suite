@@ -2,6 +2,8 @@ from __future__ import annotations
 from django.urls import path, include
 
 from . import views
+from .vehicle_tax_review import tax_review
+from .reporting_reviews import ReportingReviewView
 
 from .views import *
 
@@ -23,6 +25,9 @@ urlpatterns = [
     path("profit-loss/pdf/download/", views.profit_loss_pdf_download, name="profit_loss_pdf_download"),
     path("profit-loss/yoy/pdf/preview/", views.profit_loss_yoy_pdf_preview, name="profit_loss_yoy_pdf_preview"),
     path("profit-loss/yoy/pdf/download/", views.profit_loss_yoy_pdf_download, name="profit_loss_yoy_pdf_download"),
+    path("tax-review/", tax_review, name="tax_review"),
+    path("tax-review/journal/<int:pk>/", ReportingReviewView.as_view(), name="book_posting_review"),
+    path("tax-review/section-179/<int:pk>/", ReportingReviewView.as_view(capital=True), name="section179_review"),
     path("tax-packet/", views.tax_packet, name="tax_packet"),
     path("tax-packet/pdf/preview/", views.tax_packet_pdf_preview, name="tax_packet_pdf_preview"),
     path("tax-packet/pdf/download/", views.tax_packet_pdf_download, name="tax_packet_pdf_download"),

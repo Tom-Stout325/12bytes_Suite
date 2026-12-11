@@ -2,8 +2,9 @@ from __future__ import annotations
 
 from decimal import Decimal
 
+from django.conf import settings
 from django.core.exceptions import ValidationError
-from django.core.validators import RegexValidator
+from django.core.validators import MinValueValidator, RegexValidator
 from django.db import models
 from django.db.models import Q
 from django.utils import timezone
@@ -12,6 +13,7 @@ from django.utils.text import slugify
 from core.models import Business, BusinessOwnedModelMixin
 from assets.models import Asset
 from ledger.equipment import AssetTransactionPurpose, RECURRING_PURPOSES, posting_from_subcategory, validate_asset_purpose
+from ledger.vehicle_tax_choices import VehicleTaxAllocation, VehicleTaxClass
 from vehicles.models import Vehicle
 from django.db import transaction
 from django.db.models import Max
@@ -1099,3 +1101,168 @@ class RecurringExpenseRun(BusinessOwnedModelMixin):
 
     def __str__(self) -> str:
         return f"{self.recurring_expense} on {self.run_date}"
+
+
+class VehicleTaxClassification(BusinessOwnedModelMixin):
+    """A dated SubCategory default or a reviewed decision for one posting."""
+
+    subcategory = models.ForeignKey(
+        SubCategory, on_delete=models.CASCADE, null=True, blank=True, related_name="vehicle_tax_defaults",
+    )
+    posting = models.ForeignKey(
+        Transaction, on_delete=models.SET_NULL, null=True, blank=True, related_name="vehicle_tax_decisions",
+    )
+    posting_key = models.PositiveBigIntegerField(null=True, editable=False)
+    posting_context = models.JSONField(default=dict, editable=False)
+    classification = models.CharField(max_length=20, choices=VehicleTaxClass.choices, blank=True, default="")
+    allocation = models.CharField(max_length=12, choices=VehicleTaxAllocation.choices, blank=True, default="")
+    effective_from = models.DateField(default=timezone.localdate, editable=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, editable=False)
+    reason = models.CharField(max_length=300)
+    original_posting = models.ForeignKey(
+        Transaction, on_delete=models.SET_NULL, null=True, blank=True, related_name="+",
+    )
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    Q(subcategory__isnull=False, posting_key__isnull=True, posting__isnull=True, original_posting__isnull=True)
+                    | Q(subcategory__isnull=True, posting_key__isnull=False)
+                ),
+                name="vehicle_tax_single_classification_target",
+            ),
+            models.CheckConstraint(
+                condition=Q(classification__in=VehicleTaxClass.values, allocation__in=VehicleTaxAllocation.values),
+                name="vehicle_tax_classification_choices",
+            ),
+        ]
+        indexes = [
+            models.Index(fields=["business", "subcategory", "effective_from", "created_at"], name="vehicle_tax_default_lookup"),
+            models.Index(fields=["business", "posting", "created_at"], name="vehicle_tax_decision_lookup"),
+        ]
+
+    @staticmethod
+    def context_for(posting):
+        return {
+            "date": posting.date.isoformat(), "subcategory": posting.subcategory_id,
+            "category": posting.category_id, "vehicle": posting.vehicle_id, "asset": posting.asset_id,
+            "amount": format(posting.amount, ".2f"), "refund": posting.is_refund,
+            "transport": posting.transport_type, "posting_type": posting.trans_type,
+        }
+
+    def clean(self):
+        super().clean()
+        for field in ("subcategory", "posting", "original_posting"):
+            if getattr(self, f"{field}_id") and getattr(self, field).business_id != self.business_id:
+                raise ValidationError({field: "Select a record for this business."})
+        if self.original_posting_id and (
+            not self.posting_id or not self.posting.is_refund
+            or self.posting_id == self.original_posting_id or self.original_posting.is_refund
+        ):
+            raise ValidationError({"original_posting": "Choose an original non-refund posting for this refund."})
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise ValidationError("Record a new tax classification decision to preserve the existing history.")
+        if self.posting_id:
+            self.posting_key = self.posting_id
+            self.posting_context = self.context_for(self.posting)
+        self.full_clean()
+        return super().save(*args, **kwargs)
+
+
+class BookPostingReview(BusinessOwnedModelMixin):
+    """Explicit, append-only reporting treatment for a journal posting."""
+
+    class Treatment(models.TextChoices):
+        INCOME = "income", "Income adjustment"
+        EXPENSE = "expense", "Expense adjustment"
+        DEPRECIATION = "depreciation", "Book depreciation expense"
+        SECTION_179 = "section_179", "Section 179 expense evidence"
+        BALANCE_SHEET = "balance_sheet", "Balance sheet only"
+
+    posting = models.ForeignKey(Transaction, on_delete=models.PROTECT, related_name="book_reporting_reviews")
+    treatment = models.CharField(max_length=16, choices=Treatment.choices)
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL)
+    reason = models.CharField(max_length=300)
+    posting_context = models.JSONField(default=dict, editable=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["business", "posting", "-id"], name="book_review_posting_lookup")]
+        constraints = [models.CheckConstraint(
+            condition=Q(treatment__in=["income", "expense", "depreciation", "section_179", "balance_sheet"]),
+            name="book_review_treatment_choice",
+        )]
+
+    def clean(self):
+        if self.posting_id and (
+            self.posting.business_id != self.business_id or self.posting.trans_type != Transaction.TransactionType.JOURNAL
+        ):
+            raise ValidationError("Select a journal posting in this business.")
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise ValidationError("Record a new review to retain the prior reporting decision.")
+        if self.posting_id:
+            self.posting_context = VehicleTaxClassification.context_for(self.posting)
+        self.full_clean()
+        return super().save(*args, **kwargs)
+
+
+class Section179Review(BusinessOwnedModelMixin):
+    """Externally supported allowable amount, or an explicit zero decision."""
+
+    asset = models.ForeignKey(Asset, on_delete=models.PROTECT, related_name="section_179_reviews")
+    posting = models.ForeignKey(Transaction, null=True, blank=True, on_delete=models.PROTECT, related_name="section_179_reviews")
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL)
+    evidence = models.CharField(max_length=300)
+    allowable_amount = models.DecimalField(max_digits=12, decimal_places=2, validators=[MinValueValidator(0)])
+    service_date = models.DateField(editable=False)
+    asset_context = models.JSONField(default=dict, editable=False)
+    posting_context = models.JSONField(default=dict, editable=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["business", "asset", "-id"], name="section179_asset_lookup")]
+        constraints = [models.CheckConstraint(condition=Q(allowable_amount__gte=0), name="section179_allowable_nonnegative")]
+
+    @staticmethod
+    def context_for(asset):
+        return {
+            "service_date": asset.placed_in_service_date.isoformat() if asset.placed_in_service_date else None,
+            "purchase_price": format(asset.purchase_price, ".2f"),
+            "recorded": format(asset.section_179_amount or Decimal("0.00"), ".2f"),
+            "method": asset.depreciation_method,
+        }
+
+    def clean(self):
+        if not self.asset_id:
+            return
+        if self.asset.business_id != self.business_id:
+            raise ValidationError("Select equipment in this business.")
+        if not self.asset.placed_in_service_date or self.asset.placed_in_service_date < self.asset.purchase_date:
+            raise ValidationError("Record a valid placed-in-service date before reviewing this claim.")
+        if self.allowable_amount is not None and self.allowable_amount > min(
+            self.asset.section_179_amount or Decimal("0.00"), self.asset.purchase_price,
+        ) and self.allowable_amount > 0:
+            raise ValidationError({"allowable_amount": "Enter an amount within the recorded election and acquisition cost."})
+        if self.posting_id and (
+            self.posting.business_id != self.business_id or self.posting.asset_id != self.asset_id
+            or self.posting.date.year != self.asset.placed_in_service_date.year
+            or self.posting.is_refund or self.posting.trans_type not in ("expense", "journal")
+        ):
+            raise ValidationError({"posting": "Select a same-business, same-year expense or journal explicitly linked to this equipment."})
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise ValidationError("Record a new review to retain the prior tax decision.")
+        if self.asset_id:
+            self.service_date = self.asset.placed_in_service_date
+            self.asset_context = self.context_for(self.asset)
+        if self.posting_id:
+            self.posting_context = VehicleTaxClassification.context_for(self.posting)
+        self.full_clean()
+        return super().save(*args, **kwargs)

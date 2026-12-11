@@ -64,6 +64,7 @@ class VehicleYearForm(forms.ModelForm):
             "standard_mileage_rate",
             "annual_interest_paid",
             "deduction_method",
+            "deduction_method_confirmed",
             "is_locked",
         ]
         widgets = {
@@ -77,7 +78,15 @@ class VehicleYearForm(forms.ModelForm):
 
     def __init__(self, *args, **kwargs):
         self.business = kwargs.pop("business", None)
+        can_manage_tax = kwargs.pop("can_manage_tax", True)
         super().__init__(*args, **kwargs)
+        self.fields["deduction_method_confirmed"].widget.attrs["class"] = "form-check-input"
+        if not can_manage_tax:
+            for name in ("deduction_method", "deduction_method_confirmed", "standard_mileage_rate", "annual_interest_paid"):
+                self.fields[name].disabled = True
+            if self.instance.pk and self.instance.deduction_method_confirmed:
+                for name in ("year", "vehicle"):
+                    self.fields[name].disabled = True
 
         if self.business and not self.instance.business_id:
             self.instance.business = self.business

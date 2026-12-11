@@ -9,7 +9,7 @@
     <div class="d-flex flex-wrap gap-2">
       <a class="btn btn-outline-secondary" href="{% url 'moneypro_equipment:asset_type_list' %}">Equipment Types</a>
       <a class="btn btn-outline-secondary" href="{% url 'exports:assets_csv' %}">Export CSV</a>
-      <a class="btn btn-brand" href="{% url 'moneypro_equipment:asset_create' %}">Add Equipment</a>
+      {% if can_edit_equipment %}<a class="btn btn-brand" href="{% url 'moneypro_equipment:asset_create' %}">Add Equipment</a>{% endif %}
     </div>
   </div>
 
@@ -74,7 +74,7 @@
               <div class="small text-muted">{{ asset.asset_type.name }} · {% if asset.disposed_date %}Disposed{% elif asset.is_active %}Active{% else %}Inactive{% endif %}</div>
               {% if asset.is_flightplan_equipment %}<span class="badge text-bg-light border">FlightPlan</span>{% endif %}
             </div>
-            <a class="btn btn-outline-secondary btn-sm" href="{% url 'moneypro_equipment:asset_update' asset.pk %}" aria-label="Edit {{ asset.name }}">Edit</a>
+            {% if can_edit_equipment %}<a class="btn btn-outline-secondary btn-sm" href="{% url 'moneypro_equipment:asset_update' asset.pk %}" aria-label="Edit {{ asset.name }}">Edit</a>{% endif %}
           </div>
           <dl class="row small mt-2 mb-0">
             <dt class="col-7">Purchase price</dt><dd class="col-5 text-end text-break">{{ asset.purchase_price|money }}</dd>
@@ -94,7 +94,7 @@
               <td>{{ asset.asset_type.name }}</td><td>{{ asset.purchase_date|date:"M j, Y" }}</td>
               <td class="text-end">{{ asset.purchase_price|money }}</td><td class="text-end">{{ asset.year_operating|money }}</td><td class="text-end">{{ asset.ownership_cost|money }}</td>
               <td>{% if asset.disposed_date %}Disposed{% elif asset.is_active %}Active{% else %}Inactive{% endif %}</td>
-              <td><a class="btn btn-outline-secondary btn-sm" href="{% url 'moneypro_equipment:asset_update' asset.pk %}" aria-label="Edit {{ asset.name }}">Edit</a></td>
+              <td>{% if can_edit_equipment %}<a class="btn btn-outline-secondary btn-sm" href="{% url 'moneypro_equipment:asset_update' asset.pk %}" aria-label="Edit {{ asset.name }}">Edit</a>{% endif %}</td>
             </tr>
           {% endfor %}
         </tbody>
