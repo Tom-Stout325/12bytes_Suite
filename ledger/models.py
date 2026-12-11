@@ -890,10 +890,7 @@ class RecurringExpense(BusinessOwnedModelMixin):
 
         posting = self.trans_type
         if self.subcategory_id:
-            subcategory = self.subcategory
-            posting = (subcategory.account_type or "expense").lower()
-            if subcategory.effective_schedule_c_line() == Category.ScheduleCLine.RETURNS_ALLOWANCES:
-                posting = "income"
+            posting = posting_from_subcategory(self.subcategory)
         validate_asset_purpose(
             has_asset=bool(self.asset_id), purpose=self.asset_transaction_purpose,
             posting=posting, recurring=True,
@@ -924,7 +921,7 @@ class RecurringExpense(BusinessOwnedModelMixin):
         if self.category_id and self.category_id != sc.category_id:
             raise ValidationError({"category": "Category must match the selected subcategory."})
 
-        expected_type = (sc.account_type or Transaction.TransactionType.EXPENSE).lower()
+        expected_type = posting
         valid_types = {c[0] for c in Transaction.TransactionType.choices}
         if expected_type not in valid_types:
             expected_type = Transaction.TransactionType.EXPENSE
@@ -978,10 +975,9 @@ class RecurringExpense(BusinessOwnedModelMixin):
         if self.subcategory_id:
             sc = self.subcategory
             self.category = sc.category
-            self.trans_type = (sc.account_type or Transaction.TransactionType.EXPENSE).lower()
+            self.trans_type = posting_from_subcategory(sc)
             if sc.effective_schedule_c_line() == Category.ScheduleCLine.RETURNS_ALLOWANCES:
                 self.is_refund = True
-                self.trans_type = Transaction.TransactionType.INCOME
         self.full_clean()
         return super().save(*args, **kwargs)
 

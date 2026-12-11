@@ -236,7 +236,11 @@ class TransactionUpdateView(LoginRequiredMixin, LedgerPostingWriteMixin, UpdateV
     def form_valid(self, form):
         if {"asset", "asset_transaction_purpose"}.intersection(form.changed_data):
             require_equipment_role(self.request)
-        self.object = save_transaction_with_optional_asset(form=form, business=self.request.business)
+        try:
+            self.object = save_transaction_with_optional_asset(form=form, business=self.request.business)
+        except ValidationError as error:
+            form.add_error(None, ValidationError(error.messages))
+            return self.form_invalid(form)
         return redirect(self.get_success_url())
 
 

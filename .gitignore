@@ -120,3 +120,29 @@ __pycache__/
 
 
 IMPORT DATA/
+
+# Private audits, backups and historical exports
+/docs/audits/
+/backups/
+/all_flights_cleaned.csv
+/invoices/management/commands/invoices.final.csv
+/invoices/management/commands/invoice_items.csv
+/invoices/management/commands/transactions-all.cleaned.csv
+*.dump
+*.backup
+*.sql.gz
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3-wal
+*.sqlite3-shm
+
+# Local credentials and database storage
+/.aws/
+/.ssh/
+/.pgpass
+/.netrc
+/.pgdata/
+/pgdata/
+*.p12
+*.pfx

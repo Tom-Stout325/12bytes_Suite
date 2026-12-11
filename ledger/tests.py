@@ -161,6 +161,116 @@ class TransactionAssetCreationTests(TestCase):
         data.update(overrides)
         return data
 
+    def update_posting(self, posting, selected, **overrides):
+        data = self.transaction_data(selected, revision=posting.updated_at.isoformat())
+        data.update(overrides)
+        return self.client.post(
+            reverse("ledger:transaction_update", args=[posting.pk]), data,
+        )
+
+    def test_edit_subcategory_within_and_across_expense_categories(self):
+        self.client.post(reverse("ledger:transaction_create"), self.transaction_data())
+        posting = Transaction.objects.get()
+        vehicle_category = Category.objects.create(
+            business=self.business, name="Vehicle Expenses", category_type=Category.CategoryType.EXPENSE,
+        )
+        vehicle_expense = SubCategory.objects.create(
+            business=self.business, category=vehicle_category, name="Vehicle: Gas", requires_transport=True,
+        )
+        for subcategory, fields in (
+            (self.equipment, {}),
+            (self.office, {}),
+            (vehicle_expense, {"transport_type": "personal_vehicle", "is_refund": "on"}),
+        ):
+            with self.subTest(subcategory=subcategory):
+                response = self.update_posting(posting, subcategory, **fields)
+                self.assertRedirects(response, reverse("ledger:transaction_list"))
+                posting.refresh_from_db()
+                self.assertEqual(posting.subcategory, subcategory)
+                self.assertEqual(posting.category, subcategory.category)
+                self.assertEqual(posting.trans_type, Transaction.TransactionType.EXPENSE)
+        self.assertTrue(posting.is_refund)
+        self.assertEqual(posting.transport_type, "personal_vehicle")
+
+    def test_subcategory_validation_leaves_existing_posting_unchanged(self):
+        self.client.post(reverse("ledger:transaction_create"), self.transaction_data())
+        posting = Transaction.objects.get()
+        foreign_category = Category.objects.create(
+            business=self.other_business, name="Private", category_type=Category.CategoryType.EXPENSE,
+        )
+        foreign = SubCategory.objects.create(business=self.other_business, category=foreign_category, name="Private")
+        for value in ("invalid", foreign.pk):
+            response = self.update_posting(posting, self.office, subcategory=value)
+            self.assertEqual(response.status_code, 200)
+            self.assertIn("subcategory", response.context["form"].errors)
+        required = SubCategory.objects.create(
+            business=self.business, category=self.category, name="Job expenses",
+            requires_job=True, requires_invoice_number=True, requires_receipt=True,
+        )
+        for error_field in ("receipt", "job", "invoice_number"):
+            response = self.update_posting(posting, required)
+            self.assertEqual(response.status_code, 200)
+            self.assertIn(error_field, response.context["form"].errors)
+            setattr(required, f"requires_{error_field}", False)
+            required.save()
+        posting.refresh_from_db()
+        self.assertEqual(posting.subcategory, self.equipment)
+
+    def test_edit_rejects_changes_to_posting_type(self):
+        self.client.post(reverse("ledger:transaction_create"), self.transaction_data())
+        posting = Transaction.objects.get()
+        # Transfers are represented by journal-only subcategories.
+        for posting_type in (
+            SubCategory.AccountType.INCOME, SubCategory.AccountType.JOURNAL,
+            SubCategory.AccountType.ASSET, SubCategory.AccountType.LIABILITY,
+        ):
+            with self.subTest(posting_type=posting_type):
+                subcategory = SubCategory.objects.create(
+                    business=self.business, category=self.category, name=posting_type, account_type=posting_type,
+                )
+                response = self.update_posting(posting, subcategory)
+                self.assertEqual(response.status_code, 200)
+                self.assertContains(response, "changes the posting type")
+                posting.refresh_from_db()
+                self.assertEqual(posting.trans_type, Transaction.TransactionType.EXPENSE)
+                self.assertEqual(posting.subcategory, self.equipment)
+
+    def test_excluded_model_validation_errors_are_displayed(self):
+        self.client.post(reverse("ledger:transaction_create"), self.transaction_data())
+        posting = Transaction.objects.get()
+        for field, message in (
+            ("category", "Category must match the selected subcategory."),
+            ("trans_type", "Transaction type must match the selected subcategory."),
+        ):
+            with self.subTest(field=field), patch.object(Transaction, "clean", side_effect=ValidationError({field: message})):
+                response = self.update_posting(posting, self.office)
+                self.assertEqual(response.status_code, 200)
+                self.assertContains(response, message)
+                self.assertIn(message, response.context["form"].non_field_errors())
+        posting.refresh_from_db()
+        self.assertEqual(posting.subcategory, self.equipment)
+
+    def test_returns_and_allowances_uses_income_and_marks_refund(self):
+        returns = SubCategory.objects.create(
+            business=self.business, category=self.category, name="Returns",
+            schedule_c_line=Category.ScheduleCLine.RETURNS_ALLOWANCES,
+        )
+        response = self.client.post(reverse("ledger:transaction_create"), self.transaction_data(returns))
+        self.assertRedirects(response, reverse("ledger:transaction_list"))
+        posting = Transaction.objects.get()
+        self.assertEqual(posting.trans_type, Transaction.TransactionType.INCOME)
+        self.assertTrue(posting.is_refund)
+
+        response = self.client.post(reverse("ledger:recurring_expense_create"), {
+            "name": "Recurring return", "subcategory": returns.pk, "description": "Return",
+            "amount": "25.00", "frequency": "monthly", "day_of_month": 1,
+            "next_run_date": "2026-01-01", "is_active": "on",
+        })
+        self.assertRedirects(response, reverse("ledger:recurring_expense_list"))
+        recurring = RecurringExpense.objects.get()
+        self.assertEqual(recurring.trans_type, Transaction.TransactionType.INCOME)
+        self.assertTrue(recurring.is_refund)
+
     def test_equipment_expense_does_not_create_asset_without_opt_in(self):
         response = self.client.post(reverse("ledger:transaction_create"), self.transaction_data())
         self.assertRedirects(response, reverse("ledger:transaction_list"))

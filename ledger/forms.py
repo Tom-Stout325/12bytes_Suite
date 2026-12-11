@@ -5,7 +5,7 @@ from uuid import UUID, uuid4
 
 from django import forms
 from django.core import signing
-from django.core.exceptions import ValidationError
+from django.core.exceptions import NON_FIELD_ERRORS, ValidationError
 from crispy_forms.helper import FormHelper
 from crispy_forms.layout import Div, Field, HTML, Layout
 from django.db.models import Q
@@ -46,9 +46,30 @@ class EquipmentPurposeFormMixin:
 
         subcategory = cleaned.get("subcategory")
         if subcategory:
-            self.instance.category = subcategory.category
-            self.instance.trans_type = posting_from_subcategory(subcategory)
+            posting = posting_from_subcategory(subcategory)
+            if (
+                isinstance(self.instance, Transaction)
+                and not self.instance._state.adding
+                and self.instance.trans_type != posting
+            ):
+                self.add_error(
+                    "subcategory",
+                    "This subcategory changes the posting type. Select a subcategory with the same posting type.",
+                )
+            else:
+                self.instance.category = subcategory.category
+                self.instance.trans_type = posting
         return cleaned
+
+    def _update_errors(self, errors):
+        if hasattr(errors, "error_dict"):
+            fields = {}
+            for field, field_errors in errors.error_dict.items():
+                # Model.clean() can report fields excluded from this ModelForm.
+                key = field if field in self.fields else NON_FIELD_ERRORS
+                fields.setdefault(key, []).extend(field_errors)
+            errors = ValidationError(fields)
+        super()._update_errors(errors)
 
 
 class TransactionForm(EquipmentPurposeFormMixin, forms.ModelForm):

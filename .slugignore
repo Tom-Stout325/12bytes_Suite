@@ -1,0 +1,50 @@
+# Private audits, backups and historical exports
+/docs/audits/
+/backups/
+/IMPORT DATA/
+/all_flights_cleaned.csv
+/invoices/management/commands/invoices.final.csv
+/invoices/management/commands/invoice_items.csv
+/invoices/management/commands/transactions-all.cleaned.csv
+*.dump
+*.backup
+*.bak
+*.sql
+*.sql.gz
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3-wal
+*.sqlite3-shm
+/.pgdata/
+/pgdata/
+
+# Local secrets and media
+.env
+.env.*
+.envrc
+/.aws/
+/.ssh/
+/.pgpass
+/.netrc
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+/media/
+
+# Local development archives, caches and generated output
+*.zip
+/NOTES.txt
+/venv/
+/.venv/
+/.pytest_cache/
+/.mypy_cache/
+/.codex/
+/.agents/
+/z_summaries/
+/staticfiles/
+/static_collected/
+/target/
