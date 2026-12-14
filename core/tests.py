@@ -32,7 +32,7 @@ class FlightPlanSidebarTests(SimpleTestCase):
             ("Flight Logs", "flightlogs:flightlog_list"),
             ("Documents", "documents:documents_portal"),
             ("Pilots", "pilot:profile"),
-            ("Equipment", "assets:asset_list"),
+            ("Drones", "assets:asset_list"),
             ("Operations", "operations:ops_plan_index"),
         ):
             child_url = re.escape(reverse(route_name))

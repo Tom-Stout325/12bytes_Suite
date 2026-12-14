@@ -304,7 +304,7 @@ def dashboard_home(request):
         "flights_mtd": flights_mtd,
         "active_jobs": OpsPlan.objects.filter(business=business).exclude(status=OpsPlan.ARCHIVED).count(),
         "open_invoices": Invoice.objects.filter(business=business).exclude(status__iexact="paid").count(),
-        "active_assets": Asset.objects.filter(business=business, is_active=True).count(),
+        "active_assets": Asset.objects.filter(Asset.ACTIVE, business=business).count(),
         "monthly_income": monthly_income,
         "monthly_expenses": monthly_expenses,
         "flight_hours_mtd": flight_hours_mtd,

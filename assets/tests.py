@@ -615,6 +615,217 @@ class EquipmentTests(TestCase):
         )
         self.assertFalse(Asset.objects.get(name="Opted out").is_flightplan_equipment)
 
+    def test_disposal_and_explicit_activation(self):
+        asset = self.equipment("Retired")
+        asset.disposed_date = date(2026, 2, 1)
+        asset.disposal_price = Decimal("250")
+        asset.save(update_fields=["disposed_date", "disposal_price"])
+        asset.refresh_from_db()
+        self.assertFalse(asset.is_active)
+        asset.is_active = True
+        asset.save()
+        self.assertFalse(asset.is_active)
+        asset.disposed_date = None
+        asset.is_active = True
+        asset.save(update_fields=["is_active"])
+        asset.refresh_from_db()
+        self.assertFalse(asset.is_active)
+        self.assertIsNotNone(asset.disposed_date)
+        asset.disposed_date = None
+        asset.save(update_fields=["disposed_date"])
+        asset.refresh_from_db()
+        self.assertFalse(asset.is_active)
+        self.assertEqual(asset.disposal_price, 250)
+        asset.is_active = True
+        asset.save(update_fields=["is_active"])
+        asset.refresh_from_db()
+        self.assertTrue(asset.currently_active)
+
+    def test_disposal_on_equipment_edit(self):
+        asset = self.equipment("Survey aircraft")
+        edit = reverse("moneypro_equipment:asset_update", args=[asset.pk])
+        detail = reverse("moneypro_equipment:asset_detail", args=[asset.pk])
+        data = {
+            "name": asset.name, "asset_type": self.drone_type.pk, "is_flightplan_equipment": "on",
+            "purchase_date": "2026-01-01", "purchase_price": "1000", "disposal_price": "200",
+            "useful_life_years": 5, "depreciation_method": Asset.DepreciationMethod.MACRS_5,
+        }
+        self.assertRedirects(self.client.post(edit, {
+            **data, "disposed_date": "2026-03-01", "is_active": "on",
+        }), detail)
+        asset.refresh_from_db()
+        self.assertFalse(asset.is_active)
+        self.assertEqual(asset.status_label, "Disposed")
+        self.assertNotContains(self.client.get(detail), "Add Expense")
+        self.assertRedirects(self.client.post(edit, data), detail)
+        asset.refresh_from_db()
+        self.assertEqual(asset.status_label, "Inactive")
+        self.assertEqual(asset.disposal_price, 200)
+        self.assertRedirects(self.client.post(edit, {**data, "is_active": "on"}), detail)
+        asset.refresh_from_db()
+        self.assertTrue(asset.currently_active)
+
+    def test_legacy_disposal_filters_and_history(self):
+        from django.contrib import admin
+        from django.test import RequestFactory
+        from ledger.forms import equipment_choices
+
+        active = self.equipment("Active drone")
+        inactive = self.equipment("Inactive drone", active=False)
+        sold = self.equipment("Sold drone")
+        flight = FlightLog.objects.create(business=self.business, equipment=sold, flight_date=date(2026, 1, 2))
+        category = Category.objects.create(business=self.business, name="Equipment", category_type="expense")
+        sub = SubCategory.objects.create(business=self.business, category=category, name="Repairs")
+        tx = Transaction.objects.create(
+            business=self.business, asset=sold, date=date(2026, 1, 2), amount=Decimal("25"),
+            subcategory=sub, description="Old repair", asset_transaction_purpose=Purpose.REPAIR,
+        )
+        Asset.objects.filter(business=self.business, pk=sold.pk).update(disposed_date=date(2026, 3, 1))
+        url = reverse("moneypro_equipment:asset_list")
+        self.assertEqual(self.client.get(reverse("dashboard:home")).context["active_assets"], 1)
+        for status, expected in (("active", [active]), ("inactive", [inactive]), ("disposed", [sold]),
+                                 ("all", [active, inactive, sold])):
+            response = self.client.get(url, {"status": status, "year": 2026})
+            self.assertCountEqual(response.context["assets"], expected)
+            portfolio = response.context["portfolio"]
+            self.assertEqual(portfolio["active_count"], int(active in expected))
+            self.assertEqual(portfolio["ownership_cost"], 1000 * len(expected) + (25 if sold in expected else 0))
+        flightplan = reverse("assets:asset_list")
+        self.assertNotContains(self.client.get(flightplan), sold.name)
+        self.assertContains(self.client.get(flightplan, {"show": "all"}), sold.name)
+        self.assertNotIn(sold, equipment_choices(self.business, None))
+        self.assertIn(sold, equipment_choices(self.business, tx.asset_id))
+        request = RequestFactory().get("/")
+        request.business = self.business
+        request.user = self.user
+        log_admin = admin.site._registry[FlightLog]
+        self.assertCountEqual(log_admin.get_form(request).base_fields["equipment"].queryset, [active])
+        self.assertIn(sold, log_admin.get_form(request, flight).base_fields["equipment"].queryset)
+        sold.refresh_from_db()
+        self.assertFalse(AssetForm(instance=sold, business=self.business)["is_active"].value())
+        sold.refresh_from_db()
+        sold.disposed_date = None
+        sold.save()
+        sold.refresh_from_db()
+        self.assertFalse(sold.is_active)
+        tx.refresh_from_db()
+        flight.refresh_from_db()
+        self.assertEqual((tx.asset_id, flight.equipment_id), (sold.pk, sold.pk))
+
+    def test_repair_equipment_status(self):
+        sold = self.equipment("Legacy aircraft")
+        active = self.equipment("Working aircraft")
+        other_type = AssetType.objects.create(business=self.other_business, name="Other", slug="other")
+        foreign = self.equipment("Foreign aircraft", business=self.other_business, asset_type=other_type)
+        for item in (sold, foreign):
+            Asset.objects.filter(business=item.business, pk=item.pk).update(
+                disposed_date=date(2026, 3, 1), disposal_price=Decimal("350"),
+            )
+        rows = Asset.objects.filter(business=self.business, pk=sold.pk)
+        before = rows.values().get()
+        output = StringIO()
+        call_command("repair_equipment_status", business=self.business.pk, stdout=output)
+        self.assertIn("Dry run", output.getvalue())
+        self.assertIn("Legacy aircraft", output.getvalue())
+        self.assertIn("2026-03-01", output.getvalue())
+        self.assertNotIn(foreign.name, output.getvalue())
+        self.assertEqual(rows.values().get(), before)
+        for count in (1, 0):
+            output = StringIO()
+            call_command("repair_equipment_status", business=self.business.slug, apply=True, stdout=output)
+            self.assertIn(f"Deactivated: {count}", output.getvalue())
+            self.assertEqual(rows.values().get(), {**before, "is_active": False})
+        for item in (foreign, active):
+            item.refresh_from_db()
+            self.assertTrue(item.is_active)
+
+    def test_choose_existing_equipment(self):
+        url = reverse("assets:choose_equipment")
+        quick = reverse("moneypro_equipment:choose_equipment")
+        first = self.equipment("Existing aircraft", flightplan=False)
+        second = self.equipment("Existing controller", flightplan=False)
+        camper = self.equipment("Camper", flightplan=False)
+        inactive = self.equipment("Inactive drone", active=False, flightplan=False)
+        disposed = self.equipment("Sold drone", flightplan=False)
+        disposed.disposed_date = date(2026, 3, 1)
+        disposed.save()
+        foreign_type = AssetType.objects.create(business=self.other_business, name="Other", slug="other")
+        foreign = self.equipment("Foreign drone", business=self.other_business, asset_type=foreign_type, flightplan=False)
+        flight = FlightLog.objects.create(business=self.business, equipment=first, flight_date=date(2026, 1, 2))
+        count = Asset.objects.count()
+        self.assertContains(self.client.get(reverse("assets:asset_list")), "Choose Existing Equipment")
+        page = self.client.get(url)
+        self.assertContains(page, first.name)
+        for excluded in (inactive, disposed, foreign):
+            self.assertNotContains(page, excluded.name)
+            self.assertEqual(self.client.post(url, {"equipment": [first.pk, excluded.pk]}).status_code, 400)
+        self.assertFalse(Asset.objects.filter(is_flightplan_equipment=True).exists())
+        self.assertRedirects(self.client.post(url, {"equipment": [first.pk, second.pk]}), reverse("assets:asset_list"))
+        self.assertContains(self.client.get(reverse("assets:asset_list")), first.name)
+        self.assertEqual(Asset.objects.filter(is_flightplan_equipment=True).count(), 2)
+        self.assertEqual(Asset.objects.count(), count)
+        flight.refresh_from_db()
+        self.assertEqual(flight.equipment_id, first.pk)
+        BusinessMembership.objects.filter(user=self.user).update(role=BusinessMembership.Role.VIEWER)
+        for path in (quick, url):
+            self.assertEqual(self.client.post(path, {"equipment": camper.pk}).status_code, 403)
+        camper.refresh_from_db()
+        self.assertFalse(camper.is_flightplan_equipment)
+
+    def test_quick_inclusion_preserves_visibility_on_edit(self):
+        asset = self.equipment("Aircraft", flightplan=False)
+        url = reverse("moneypro_equipment:asset_list")
+        self.assertContains(self.client.get(url), "Include in FlightPlan")
+        self.assertRedirects(self.client.post(reverse("moneypro_equipment:choose_equipment"),
+                                              {"equipment": asset.pk}), url)
+        self.assertNotContains(self.client.get(url), "Include in FlightPlan")
+        edit = reverse("moneypro_equipment:asset_update", args=[asset.pk])
+        form = self.client.get(edit).context["form"]
+        data = {field.name: field.value() for field in form if field.value() and field.name != "receipt"}
+        self.assertRedirects(self.client.post(edit, {**data, "name": "Renamed"}),
+                             reverse("moneypro_equipment:asset_detail", args=[asset.pk]))
+        asset.refresh_from_db()
+        self.assertTrue(asset.is_flightplan_equipment)
+
+    def test_classification_review_and_editor(self):
+        asset = self.equipment("Survey drone")
+        other = self.equipment("Camper")
+        category = Category.objects.create(business=self.business, name="Equipment", category_type="expense")
+        sub = SubCategory.objects.create(business=self.business, category=category, name="Repairs")
+        entries = [
+            Transaction.objects.create(
+                business=self.business, asset=item, subcategory=sub, date=date(year, 1, 1),
+                amount=Decimal("25"), description=f"Repair {year}", asset_transaction_purpose=Purpose.UNCLASSIFIED,
+            )
+            for item, year in [(asset, 2025), (asset, 2026), (other, 2024)]
+        ]
+        listing = reverse("moneypro_equipment:asset_list") + "?q=Survey&year=2026"
+        review = reverse("moneypro_equipment:classification_review")
+        single = f"{review}?equipment={asset.pk}"
+        page = self.client.get(listing)
+        self.assertContains(page, "Needs Classification (2)", count=2)
+        self.assertContains(page, single)
+        self.assertContains(self.client.get(reverse("moneypro_equipment:asset_detail", args=[asset.pk])), single)
+        self.assertContains(self.client.get(review), "Repair 2024")
+        for url in (single, review + "?q=Survey&year=2026"):
+            page = self.client.get(url)
+            self.assertContains(page, "Repair 2025")
+            self.assertContains(page, "Repair 2026")
+            self.assertNotContains(page, "Repair 2024")
+        for tx in entries[:2]:
+            editor = reverse("ledger:transaction_update", args=[tx.pk]) + f"?equipment={asset.pk}&from_review=1"
+            self.assertContains(self.client.get(editor), f'href="{single}"')
+            response = self.client.post(editor, {
+                "asset": asset.pk, "equipment_mode": "existing", "date": tx.date, "amount": tx.amount,
+                "description": tx.description, "subcategory": sub.pk, "revision": tx.updated_at.isoformat(),
+                "asset_transaction_purpose": Purpose.REPAIR,
+            })
+            self.assertRedirects(response, single)
+        page = self.client.get(listing)
+        self.assertNotContains(page, "Needs Classification")
+        self.assertNotContains(page, "Review &amp; Classify")
+        self.assertContains(self.client.get(single), "No unclassified transactions")
+
     def test_review_command_is_read_only_and_business_scoped(self):
         hidden = self.equipment("Unclassified camera", flightplan=False)
         self.equipment("Visible aircraft")

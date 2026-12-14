@@ -102,7 +102,7 @@ def equipment_portfolio(equipment):
     # The list renders these same annotated rows. Iteration shares its queryset cache.
     zero = Decimal("0")
     return {
-        "active_count": sum(asset.is_active for asset in equipment),
+        "active_count": sum(asset.currently_active for asset in equipment),
         "recorded_acquisition": sum((asset.purchase_price for asset in equipment), zero),
         "year_operating": sum((asset.year_operating for asset in equipment), zero),
         "ownership_cost": sum((asset.ownership_cost for asset in equipment), zero),

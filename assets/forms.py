@@ -5,6 +5,14 @@ from django import forms
 from assets.models import Asset, AssetType
 
 
+class FlightPlanSelectionForm(forms.Form):
+    equipment = forms.ModelMultipleChoiceField(queryset=Asset.objects.none())
+
+    def __init__(self, *args, candidates, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["equipment"].queryset = candidates
+
+
 class AssetTypeForm(forms.ModelForm):
     class Meta:
         model = AssetType
@@ -16,7 +24,21 @@ class AssetTypeForm(forms.ModelForm):
         }
 
 
-class AssetForm(forms.ModelForm):
+class EquipmentStatusForm(forms.ModelForm):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if self.instance.disposed_date:
+            self.initial["is_active"] = False
+            self.instance.is_active = False
+
+    def clean(self):
+        cleaned = super().clean()
+        if cleaned.get("disposed_date") and "is_active" in cleaned:
+            cleaned["is_active"] = False
+        return cleaned
+
+
+class AssetForm(EquipmentStatusForm):
     class Meta:
         model = Asset
         fields = [

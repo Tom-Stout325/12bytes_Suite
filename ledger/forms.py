@@ -24,7 +24,7 @@ PURCHASE_TOKEN_SALT = "ledger.equipment-purchase.v2"
 
 def equipment_choices(business, current_asset_id):
     return Asset.objects.filter(business=business).filter(
-        Q(is_active=True) | Q(pk=current_asset_id)
+        Asset.ACTIVE | Q(pk=current_asset_id)
     ).order_by("name", "pk")
 
 

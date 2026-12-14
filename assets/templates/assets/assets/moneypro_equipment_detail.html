@@ -8,17 +8,17 @@
     <div>
       <h1 class="h4 mb-1">{{ asset.name }}</h1>
       <div class="text-muted">{{ asset.asset_type.name }}{% if asset.manufacturer or asset.model %} · {{ asset.manufacturer }} {{ asset.model }}{% endif %}</div>
-      <span class="badge {% if asset.is_active %}text-bg-success{% else %}text-bg-secondary{% endif %}">{% if asset.is_active %}Active{% else %}Inactive{% endif %}</span>
+      <span class="badge {% if asset.currently_active %}text-bg-success{% else %}text-bg-secondary{% endif %}">{{ asset.status_label }}</span>
       <span class="badge text-bg-light border">{% if asset.is_flightplan_equipment %}FlightPlan{% else %}MoneyPro only{% endif %}</span>
     </div>
     <div class="d-flex flex-wrap gap-2">
-      {% if can_edit_equipment and asset.is_active %}<a class="btn btn-brand" href="{% url 'ledger:transaction_create' %}?asset={{ asset.pk }}">Add Expense</a>{% endif %}
+      {% if can_edit_equipment and asset.currently_active %}<a class="btn btn-brand" href="{% url 'ledger:transaction_create' %}?asset={{ asset.pk }}">Add Expense</a>{% endif %}
       {% if can_edit_equipment %}<a class="btn btn-outline-secondary" href="{% url 'moneypro_equipment:asset_update' asset.pk %}">Edit</a>{% endif %}
       {% if can_manage_equipment %}
       <div class="dropdown">
         <button class="btn btn-outline-secondary dropdown-toggle" type="button" data-bs-toggle="dropdown" aria-expanded="false">Actions</button>
         <ul class="dropdown-menu dropdown-menu-end">
-          {% if asset.is_active %}
+          {% if asset.currently_active %}
             <li><form method="post">{% csrf_token %}<button class="dropdown-item" name="action" value="archive">Mark inactive</button></form></li>
           {% endif %}
           <li><a class="dropdown-item text-danger" href="{% url 'moneypro_equipment:asset_delete' asset.pk %}">Delete equipment</a></li>
@@ -69,7 +69,7 @@
       <div class="alert alert-warning">
         Ownership and operating totals exclude {{ asset.unclassified_count }} unclassified transaction{{ asset.unclassified_count|pluralize }}
         totaling {{ asset.unclassified_amount|money }} across all years. Classify them for a more complete picture.
-        <a class="alert-link" href="?tab=expenses&amp;year={{ year|stringformat:'d' }}&amp;purpose=unclassified">Review this year’s unclassified transactions</a>
+        <a class="alert-link" href="{% url 'moneypro_equipment:classification_review' %}?equipment={{ asset.pk }}">Review unclassified transactions across all years</a>
       </div>
     {% endif %}
 

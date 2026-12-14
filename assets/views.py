@@ -7,7 +7,7 @@ from django.db import transaction
 from django.db.models import Max, Q, Sum
 from django.db.models.deletion import ProtectedError
 from django.http import FileResponse, Http404
-from django.shortcuts import get_object_or_404, redirect
+from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
 from django.views.generic import CreateView, DeleteView, DetailView, ListView, TemplateView, UpdateView
@@ -21,7 +21,7 @@ from assets.financials import (
     operating_expense_breakdown,
     with_equipment_finances,
 )
-from assets.forms import AcquisitionSearchForm, AssetTypeForm, EquipmentAssetForm
+from assets.forms import AcquisitionSearchForm, AssetTypeForm, EquipmentAssetForm, FlightPlanSelectionForm
 from assets.models import Asset, AssetType
 from assets.permissions import (
     EDIT_ROLES, MANAGEMENT_ROLES, EquipmentWriteMixin, equipment_role, require_equipment_role,
@@ -63,7 +63,36 @@ def expense_year(request):
     return year if 1 <= year <= 9998 else current_year
 
 
-class AssetListView(LoginRequiredMixin, EquipmentContextMixin, ListView):
+class EquipmentFilterMixin(EquipmentContextMixin):
+    def filtered_equipment(self):
+        qs = self.equipment_queryset().select_related("asset_type")
+        if self.moneypro:
+            visibility = self.request.GET.get("visibility")
+            if visibility in {"flightplan", "moneypro"}:
+                qs = qs.filter(is_flightplan_equipment=visibility == "flightplan")
+            status = self.request.GET.get("status", "active")
+            if status == "disposed":
+                qs = qs.filter(Asset.DISPOSED)
+            elif status != "all":
+                qs = qs.filter(Asset.INACTIVE if status == "inactive" else Asset.ACTIVE)
+            search = self.request.GET.get("q", "").strip()
+            if search:
+                qs = qs.filter(
+                    Q(name__icontains=search) | Q(manufacturer__icontains=search)
+                    | Q(model__icontains=search) | Q(serial_number__icontains=search)
+                )
+        elif self.request.GET.get("show") != "all":
+            qs = qs.filter(Asset.ACTIVE)
+        asset_type = self.request.GET.get("type", "")
+        if asset_type:
+            try:
+                qs = qs.filter(asset_type_id=int(asset_type))
+            except ValueError:
+                return qs.none()
+        return qs
+
+
+class AssetListView(LoginRequiredMixin, EquipmentFilterMixin, ListView):
     model = Asset
     template_name = "assets/assets/asset_list.html"
     context_object_name = "assets"
@@ -74,30 +103,7 @@ class AssetListView(LoginRequiredMixin, EquipmentContextMixin, ListView):
         return super().get_template_names()
 
     def get_queryset(self):
-        qs = self.equipment_queryset().select_related("asset_type")
-        if self.moneypro:
-            visibility = self.request.GET.get("visibility")
-            if visibility in {"flightplan", "moneypro"}:
-                qs = qs.filter(is_flightplan_equipment=visibility == "flightplan")
-            status = self.request.GET.get("status", "active")
-            if status == "disposed":
-                qs = qs.filter(disposed_date__isnull=False)
-            elif status != "all":
-                qs = qs.filter(is_active=status != "inactive")
-            search = self.request.GET.get("q", "").strip()
-            if search:
-                qs = qs.filter(
-                    Q(name__icontains=search) | Q(manufacturer__icontains=search)
-                    | Q(model__icontains=search) | Q(serial_number__icontains=search)
-                )
-        elif self.request.GET.get("show") != "all":
-            qs = qs.filter(is_active=True)
-        asset_type = self.request.GET.get("type", "")
-        if asset_type:
-            try:
-                qs = qs.filter(asset_type_id=int(asset_type))
-            except ValueError:
-                return qs.none()
+        qs = self.filtered_equipment()
         if self.moneypro:
             qs = with_equipment_finances(qs, business=self.request.business, year=expense_year(self.request))
         return qs.order_by("-purchase_date", "name", "pk")
@@ -118,6 +124,55 @@ class AssetListView(LoginRequiredMixin, EquipmentContextMixin, ListView):
                 portfolio=equipment_portfolio(self.object_list),
             )
         return ctx
+
+
+class ClassificationReviewView(LoginRequiredMixin, EquipmentFilterMixin, TemplateView):
+    def get(self, request, *args, **kwargs):
+        if not self.moneypro:
+            raise Http404
+        if "equipment" in request.GET:
+            pk = request.GET["equipment"]
+            if not pk.isascii() or not pk.isdecimal() or len(pk) > 18:
+                raise Http404
+            equipment = get_object_or_404(self.equipment_queryset(), pk=pk)
+            filters = {"asset": equipment}
+        else:
+            filters = {"asset__in": self.filtered_equipment()}
+        transactions = linked_transactions(request.business).filter(
+            asset_transaction_purpose=AssetTransactionPurpose.UNCLASSIFIED, **filters,
+        ).select_related("asset").order_by("-date", "-pk")
+        page = Paginator(transactions, 25).get_page(request.GET.get("page"))
+        return render(request, "assets/assets/classification_review.html", {
+            "results": page, "can_edit_equipment": equipment_role(request) in EDIT_ROLES,
+        })
+
+
+class ChooseEquipmentView(LoginRequiredMixin, EquipmentWriteMixin, EquipmentContextMixin, TemplateView):
+    template_name = "assets/assets/choose_equipment.html"
+
+    def candidates(self):
+        return Asset.objects.filter(
+            Asset.ACTIVE, business=self.request.business,
+            is_flightplan_equipment=False,
+        ).order_by("name", "pk")
+
+    def get_context_data(self, **kwargs):
+        ctx = super().get_context_data(**kwargs)
+        ctx["results"] = Paginator(self.candidates().select_related("asset_type"), 25).get_page(
+            self.request.GET.get("page")
+        )
+        return ctx
+
+    @transaction.atomic
+    def post(self, request, *args, **kwargs):
+        lock_equipment_business(request.business)
+        form = FlightPlanSelectionForm(request.POST, candidates=self.candidates().select_for_update())
+        if not form.is_valid():
+            return self.render_to_response(self.get_context_data(form=form), status=400)
+        ids = [asset.pk for asset in form.cleaned_data["equipment"]]
+        self.candidates().filter(pk__in=ids).update(is_flightplan_equipment=True, updated_at=timezone.now())
+        messages.success(request, f"Equipment included in FlightPlan: {len(ids)}.")
+        return redirect("moneypro_equipment:asset_list" if self.moneypro else "assets:asset_list")
 
 
 class AssetDetailView(LoginRequiredMixin, EquipmentContextMixin, DetailView):

@@ -385,7 +385,7 @@ def save_transaction_with_optional_asset(*, form, business):
         # The choice was validated before taking the business lock. Recheck it
         # before posting in case an archive or deletion won the race.
         asset = Asset.objects.filter(
-            pk=ledger_transaction.asset_id, business=business, is_active=True,
+            Asset.ACTIVE, pk=ledger_transaction.asset_id, business=business,
         ).first()
         if asset is None:
             raise ValidationError("The selected equipment is no longer active or available.")

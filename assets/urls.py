@@ -7,6 +7,8 @@ from assets import views
 app_name = "assets"
 
 urlpatterns = [
+    path("classify/", views.ClassificationReviewView.as_view(), name="classification_review"),
+    path("choose/", views.ChooseEquipmentView.as_view(), name="choose_equipment"),
     path("", views.AssetListView.as_view(), name="asset_list"),
     path("add/", views.AssetCreateView.as_view(), name="asset_create"),
     path("types/", views.AssetTypeListView.as_view(), name="asset_type_list"),

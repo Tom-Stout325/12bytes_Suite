@@ -1,0 +1,28 @@
+{% extends "index.html" %}
+{% load formatting %}
+{% block title %}Equipment classification | MoneyPro{% endblock %}
+{% block content %}
+<div class="container py-3">
+  <a href="{% url 'moneypro_equipment:asset_list' %}{% querystring equipment=None page=None %}">Back to equipment</a>
+  <h1 class="h4 my-3">Unclassified transactions · All years</h1>
+  <div class="card">
+    <ul class="list-group list-group-flush">
+      {% for tx in results %}
+        <li class="list-group-item d-flex flex-wrap align-items-center gap-2">
+          <div class="me-auto text-break">
+            <strong>{{ tx.asset.name }}</strong> · {{ tx.date|date:"M j, Y" }}
+            <div>{{ tx.description }}</div>
+          </div>
+          <span>{{ tx.effective_amount|money }}</span>
+          {% if can_edit_equipment %}
+            <a class="btn btn-sm btn-brand" href="{% url 'ledger:transaction_update' tx.pk %}{% querystring from_review='1' %}" aria-label="Classify {{ tx.description }}">Classify</a>
+          {% endif %}
+        </li>
+      {% empty %}
+        <li class="list-group-item">No unclassified transactions remain for this selection.</li>
+      {% endfor %}
+    </ul>
+    {% include "assets/assets/_moneypro_pagination.html" %}
+  </div>
+</div>
+{% endblock %}

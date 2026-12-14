@@ -61,7 +61,8 @@
     {% endwith %}
   </div>
   {% if portfolio.unclassified_count %}
-    <p class="alert alert-warning py-2">{{ portfolio.unclassified_count }} linked transaction{{ portfolio.unclassified_count|pluralize }} need{{ portfolio.unclassified_count|pluralize:"s," }} classification. Ownership and expense totals exclude those amounts.</p>
+    <p class="alert alert-warning py-2">{{ portfolio.unclassified_count }} linked transaction{{ portfolio.unclassified_count|pluralize }} need{{ portfolio.unclassified_count|pluralize:"s," }} classification. Ownership and expense totals exclude those amounts.
+      <a class="alert-link" href="{% url 'moneypro_equipment:classification_review' %}{% querystring equipment=None page=None %}">Review &amp; Classify Transactions</a></p>
   {% endif %}
 
   {% if assets %}
@@ -71,7 +72,8 @@
           <div class="d-flex justify-content-between align-items-start gap-2">
             <div>
               <a class="fw-semibold" href="{% url 'moneypro_equipment:asset_detail' asset.pk %}?year={{ year|stringformat:'d' }}">{{ asset.name }}</a>
-              <div class="small text-muted">{{ asset.asset_type.name }} · {% if asset.disposed_date %}Disposed{% elif asset.is_active %}Active{% else %}Inactive{% endif %}</div>
+              {% include "assets/assets/_equipment_actions.html" %}
+              <div class="small text-muted">{{ asset.asset_type.name }} · {{ asset.status_label }}</div>
               {% if asset.is_flightplan_equipment %}<span class="badge text-bg-light border">FlightPlan</span>{% endif %}
             </div>
             {% if can_edit_equipment %}<a class="btn btn-outline-secondary btn-sm" href="{% url 'moneypro_equipment:asset_update' asset.pk %}" aria-label="Edit {{ asset.name }}">Edit</a>{% endif %}
@@ -90,10 +92,11 @@
         <tbody>
           {% for asset in assets %}
             <tr>
-              <th scope="row"><a href="{% url 'moneypro_equipment:asset_detail' asset.pk %}?year={{ year|stringformat:'d' }}">{{ asset.name }}</a> {% if asset.is_flightplan_equipment %}<span class="badge text-bg-light border">FlightPlan</span>{% endif %}</th>
+              <th scope="row"><a href="{% url 'moneypro_equipment:asset_detail' asset.pk %}?year={{ year|stringformat:'d' }}">{{ asset.name }}</a>
+              {% include "assets/assets/_equipment_actions.html" %} {% if asset.is_flightplan_equipment %}<span class="badge text-bg-light border">FlightPlan</span>{% endif %}</th>
               <td>{{ asset.asset_type.name }}</td><td>{{ asset.purchase_date|date:"M j, Y" }}</td>
               <td class="text-end">{{ asset.purchase_price|money }}</td><td class="text-end">{{ asset.year_operating|money }}</td><td class="text-end">{{ asset.ownership_cost|money }}</td>
-              <td>{% if asset.disposed_date %}Disposed{% elif asset.is_active %}Active{% else %}Inactive{% endif %}</td>
+              <td>{{ asset.status_label }}</td>
               <td>{% if can_edit_equipment %}<a class="btn btn-outline-secondary btn-sm" href="{% url 'moneypro_equipment:asset_update' asset.pk %}" aria-label="Edit {{ asset.name }}">Edit</a>{% endif %}</td>
             </tr>
           {% endfor %}

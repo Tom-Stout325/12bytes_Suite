@@ -3,6 +3,7 @@ from __future__ import annotations
 from django.contrib import admin
 from django.db import transaction
 
+from assets.forms import EquipmentStatusForm
 from assets.permissions import EDIT_ROLES, MANAGEMENT_ROLES, equipment_role
 from core.models import Business
 from ledger.equipment import lock_equipment_business
@@ -57,8 +58,23 @@ class AssetTypeAdmin(EquipmentAdmin):
     prepopulated_fields = {"slug": ("name",)}
 
 
+class EquipmentStatusFilter(admin.SimpleListFilter):
+    title = "status"
+    parameter_name = "status"
+    conditions = {"active": Asset.ACTIVE, "inactive": Asset.INACTIVE, "disposed": Asset.DISPOSED}
+
+    def lookups(self, request, model_admin):
+        return [(key, key.title()) for key in self.conditions]
+
+    def queryset(self, request, queryset):
+        if self.value() in self.conditions:
+            return queryset.filter(self.conditions[self.value()])
+        return queryset
+
+
 @admin.register(Asset)
 class AssetAdmin(EquipmentAdmin):
+    form = EquipmentStatusForm
     edit_roles = EDIT_ROLES
 
     def get_readonly_fields(self, request, obj=None):
@@ -86,12 +102,12 @@ class AssetAdmin(EquipmentAdmin):
         "faa_registration",
         "asset_type",
         "drone_model",
-        "is_active",
+        "status_label",
         "purchase_date",
         "purchase_price",
         "depreciation_method",
         "business",
     )
-    list_filter = ("asset_type", "is_active", "depreciation_method")
+    list_filter = ("asset_type", EquipmentStatusFilter, "depreciation_method")
     search_fields = ("name", "manufacturer", "model", "serial_number", "faa_registration")
     ordering = ("-purchase_date", "name")

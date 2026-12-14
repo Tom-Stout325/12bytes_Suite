@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 from django.contrib import admin
+from django.db.models import Q
+
+from assets.models import Asset
 
 from .models import FlightLog
 
@@ -22,6 +25,16 @@ class FlightLogAdmin(admin.ModelAdmin):
         if business is None:
             return qs.none()
         return qs.filter(business=business)
+
+    def get_form(self, request, obj=None, **kwargs):
+        form = super().get_form(request, obj, **kwargs)
+        if "equipment" in form.base_fields:
+            business = obj.business if obj else getattr(request, "business", None)
+            eligible = Asset.ACTIVE & Q(is_flightplan_equipment=True)
+            if obj and obj.equipment_id:
+                eligible |= Q(pk=obj.equipment_id)
+            form.base_fields["equipment"].queryset = Asset.objects.filter(eligible, business=business)
+        return form
 
     def save_model(self, request, obj, form, change):
         if not change or not obj.business_id:

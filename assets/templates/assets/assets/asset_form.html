@@ -195,6 +195,7 @@
           <div class="col-12 col-md-6">
             <label class="form-label">Disposed date</label>
             {{ form.disposed_date }}
+            <div class="form-text">A disposal date deactivates equipment. Clearing the date leaves it inactive until you select Active.</div>
             {% if form.disposed_date.errors %}<div class="invalid-feedback d-block">{{ form.disposed_date.errors|striptags }}</div>{% endif %}
           </div>
 

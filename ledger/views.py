@@ -144,7 +144,7 @@ class TransactionCreateView(LoginRequiredMixin, LedgerPostingWriteMixin, CreateV
             except ValueError:
                 asset_id = None
             self.preselected_asset = get_object_or_404(
-                Asset, pk=asset_id, business=self.request.business, is_active=True,
+                Asset.objects.filter(Asset.ACTIVE), pk=asset_id, business=self.request.business,
             )
             initial["asset"] = self.preselected_asset.pk
             initial["asset_transaction_purpose"] = AssetTransactionPurpose.UNCLASSIFIED
@@ -222,6 +222,16 @@ class TransactionUpdateView(LoginRequiredMixin, LedgerPostingWriteMixin, UpdateV
     def post(self, request, *args, **kwargs):
         lock_equipment_business(request.business)
         return super().post(request, *args, **kwargs)
+
+    def get_success_url(self):
+        if self.request.GET.get("from_review") == "1":
+            query = self.request.GET.copy()
+            del query["from_review"]
+            return reverse("moneypro_equipment:classification_review", query=query)
+        return super().get_success_url()
+
+    def get_context_data(self, **kwargs):
+        return super().get_context_data(cancel_url=self.get_success_url(), **kwargs)
 
     def get_queryset(self):
         transactions = Transaction.objects.filter(business=self.request.business)

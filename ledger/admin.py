@@ -3,8 +3,9 @@ from __future__ import annotations
 
 from django import forms
 from django.contrib import admin
-from django.db.models import QuerySet
+from django.db.models import Q, QuerySet
 
+from assets.models import Asset
 from assets.permissions import EDIT_ROLES, equipment_role
 from core.models import Business, BusinessMembership
 from .forms import EquipmentPurposeFormMixin
@@ -103,7 +104,11 @@ class TeamAdmin(BusinessAdminMixin):
 
 
 class EquipmentPurposeAdminForm(EquipmentPurposeFormMixin, forms.ModelForm):
-    pass
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if "asset" in self.fields:
+            field = self.fields["asset"]
+            field.queryset = field.queryset.filter(Asset.ACTIVE | Q(pk=self.instance.asset_id))
 
 
 @admin.register(Transaction)

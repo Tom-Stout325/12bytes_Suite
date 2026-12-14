@@ -7,7 +7,7 @@ from decimal import Decimal
 
 from django.core.exceptions import ValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator
-from django.db import models
+from django.db import models, router, transaction
 from django.utils import timezone
 from django.utils.text import slugify
 
@@ -255,6 +255,20 @@ class Asset(BusinessOwnedModelMixin):
     def __str__(self) -> str:
         return f"{self.name}"
 
+    ACTIVE = models.Q(is_active=True, disposed_date__isnull=True)
+    INACTIVE = models.Q(is_active=False, disposed_date__isnull=True)
+    DISPOSED = models.Q(disposed_date__isnull=False)
+
+    @property
+    def currently_active(self):
+        return self.is_active and self.disposed_date is None
+
+    @property
+    def status_label(self):
+        if self.disposed_date is not None:
+            return "Disposed"
+        return "Active" if self.is_active else "Inactive"
+
     @property
     def in_service(self) -> bool:
         return bool(self.placed_in_service_date)
@@ -273,6 +287,8 @@ class Asset(BusinessOwnedModelMixin):
             raise ValidationError({"purchase_contact": "Select a seller contact for this business."})
 
     def clean(self):
+        if self.disposed_date is not None:
+            self.is_active = False
         self.validate_purchase_contact()
         self.serial_number = (self.serial_number or "").strip()
         self.normalized_serial_number = self.serial_number.casefold()
@@ -305,6 +321,27 @@ class Asset(BusinessOwnedModelMixin):
             if "serial_number" in update_fields:
                 update_fields.add("normalized_serial_number")
             kwargs["update_fields"] = update_fields
+
+        writes_disposal = update_fields is None or "disposed_date" in update_fields
+        writes_active = update_fields is None or "is_active" in update_fields
+        if writes_disposal and self.disposed_date is not None:
+            self.is_active = False
+            if update_fields is not None:
+                update_fields.add("is_active")
+        elif self.pk and (writes_disposal or (writes_active and self.is_active)):
+            # A partial activation must respect the stored date. Clearing a legacy
+            # disposal must never carry a stale True flag into active inventory.
+            using = kwargs.get("using") or router.db_for_write(type(self), instance=self)
+            with transaction.atomic(using=using):
+                previous = Asset.objects.using(using).select_for_update().filter(
+                    business_id=self.business_id, pk=self.pk,
+                ).values("disposed_date", "is_active").first()
+                if previous and previous["disposed_date"] is not None:
+                    if not writes_disposal or not writes_active or previous["is_active"]:
+                        self.is_active = False
+                        if update_fields is not None:
+                            update_fields.add("is_active")
+                return super().save(*args, **kwargs)
         return super().save(*args, **kwargs)
 
 

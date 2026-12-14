@@ -1,0 +1,9 @@
+{% if asset.unclassified_count %}
+  <a class="badge text-bg-warning text-wrap" href="{% url 'moneypro_equipment:classification_review' %}?equipment={{ asset.pk }}">Needs Classification ({{ asset.unclassified_count }})</a>
+{% endif %}
+{% if can_edit_equipment and asset.currently_active and not asset.is_flightplan_equipment %}
+  <form method="post" action="{% url 'moneypro_equipment:choose_equipment' %}" class="mt-1">
+    {% csrf_token %}
+    <button class="btn btn-sm btn-outline-primary" name="equipment" value="{{ asset.pk }}">Include in FlightPlan</button>
+  </form>
+{% endif %}

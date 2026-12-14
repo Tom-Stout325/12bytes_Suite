@@ -1,0 +1,27 @@
+{% extends "index.html" %}
+{% block title %}Choose Existing Equipment | FlightPlan{% endblock %}
+{% block content %}
+<div class="container py-3">
+  <h1 class="h4">Choose Existing Equipment</h1>
+  <p>Select active MoneyPro equipment without a disposal date. Only selected items on this page will be included in FlightPlan.</p>
+  {% if form.errors %}<div class="alert alert-warning" role="alert">Choose at least one eligible item. Some selections may no longer be available.</div>{% endif %}
+  <form method="post">
+    {% csrf_token %}
+    <div class="card mb-3">
+      <div class="list-group list-group-flush">
+        {% for asset in results %}
+          <label class="list-group-item d-flex gap-2">
+            <input class="form-check-input flex-shrink-0" type="checkbox" name="equipment" value="{{ asset.pk }}">
+            <span class="text-break">{{ asset.name }} · {{ asset.asset_type.name }}{% if asset.serial_number %} · {{ asset.serial_number }}{% endif %}</span>
+          </label>
+        {% empty %}
+          <div class="list-group-item">No eligible MoneyPro equipment remains to include.</div>
+        {% endfor %}
+      </div>
+      {% include "assets/assets/_moneypro_pagination.html" %}
+    </div>
+    {% if results %}<button class="btn btn-brand">Include in FlightPlan</button>{% endif %}
+    <a class="btn btn-outline-secondary" href="{% url 'assets:asset_list' %}">Cancel</a>
+  </form>
+</div>
+{% endblock %}
