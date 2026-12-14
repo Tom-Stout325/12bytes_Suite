@@ -46,10 +46,11 @@ heroku run -a moneypro -- python manage.py migrate
 
 
 
-Logins:
+Local Logins:
 
-admin  
-tom@airborne-images.net 
+1 admin tom@tom-stout.com cassie2001
+34 tom tom@email.com True
+2 tomstout tom@airborne-images.net False
 
 clear lockouts:  heroku run -a suites -- python manage.py axes_reset
 
