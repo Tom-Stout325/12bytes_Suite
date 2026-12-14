@@ -32,13 +32,9 @@ from .services.aircraft_models import resolve_aircraft_model
 from .services.dji import import_dji_upload
 from .services.dji.bulk import BulkDJIClassification, import_dji_batch
 from .services.locations import parse_takeoff_address
+from .services.map_states import map_states
 
 from django.conf import settings
-
-
-
-
-STATE_RE = re.compile(r",\s*([A-Z]{2})(?:[, ]|$)")
 
 
 def _business_logs(request):
@@ -67,11 +63,6 @@ def safe_float(value):
 
 def safe_pct(value):
     return safe_int(str(value).replace("%", "")) if value is not None else None
-
-
-def extract_state(address):
-    match = STATE_RE.search(address or "")
-    return match.group(1) if match else None
 
 
 def _normalise_key(value):
@@ -759,7 +750,7 @@ def flight_map_view(request):
         .exclude(takeoff_latlong__exact="")
         .order_by("takeoff_address")
     )
-    states = {extract_state(loc.get("takeoff_address", "")) for loc in locations if extract_state(loc.get("takeoff_address", ""))}
+    states = map_states(_business_logs(request))
     cities = {loc.get("takeoff_address", "").strip() for loc in locations if loc.get("takeoff_address")}
     return render(request, "flightlogs/map.html", {
         "locations": locations,
@@ -790,11 +781,7 @@ def flight_map_embed(request):
         .order_by("takeoff_address")
     )
 
-    states = {
-        extract_state(location.get("takeoff_address", ""))
-        for location in locations
-        if extract_state(location.get("takeoff_address", ""))
-    }
+    states = map_states(business_logs)
 
     cities = {
         location.get("takeoff_address", "").strip()
