@@ -1,6 +1,14 @@
 chmod +x scripts/zip_project.sh
 ./scripts/zip_project.sh
 
+zip -r ~/Desktop/Suites-Map.zip . \
+  -i "*.py" "*.html" "*.js" "*.css" "requirements.txt" "Procfile" \
+  -x "venv/*" ".venv/*" "*/site-packages/*" \
+  "node_modules/*" "target/*" "rust/*" ".git/*" \
+  "staticfiles/*" "*/__pycache__/*" "*.env"
+
+  
+
 Heroku Django Shell:  heroku run -a moneypro -- python manage.py shell
 
 Backup the poject:
