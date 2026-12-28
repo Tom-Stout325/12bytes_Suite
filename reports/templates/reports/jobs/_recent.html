@@ -1,0 +1,5 @@
+{% load formatting %}<ul class="list-group list-group-flush">
+{% for date, id, kind, label, category, amount, distance, url in figures.recent %}
+<li class="list-group-item px-0"><div class="d-flex flex-wrap justify-content-between gap-1"><a class="text-break" href="{{ url }}">{{ kind }} · {{ label|default:"View record" }}</a>
+<span>{% if distance %}{{ amount|floatformat:1 }} mi{% else %}{{ amount|money }}{% endif %}</span></div><small>{{ date }} · {{ category }}</small></li>
+{% empty %}<li class="list-group-item px-0 text-muted">No activity has been associated with this job.</li>{% endfor %}</ul>

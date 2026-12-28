@@ -13,11 +13,15 @@ from reports.schedule_c import build_schedule_c_report
 from vehicles.models import Vehicle
 
 REASON_LABELS = {
+    "missing_transport": "Transportation type missing",
+    "personal_vehicle_method_unknown": "Personal vehicle deduction method not established",
     "missing_vehicle_year": "Missing annual vehicle record",
     "unconfirmed_election": "Annual deduction method unconfirmed",
     "missing_or_unconfirmed_election": "Annual deduction method missing or unconfirmed",
     "invalid_annual_mileage": "Annual mileage inconsistent",
     "provisional_business_use": "Business use relies on a provisional odometer reading",
+    "missing_period_rate": "A trip date has no applicable mileage rate",
+    "missing_trip_distance": "Trip distance missing",
     "missing_mileage_rate": "Missing standard mileage rate",
     "no_mileage_entries": "No mileage entries for covered expenses",
     "missing_vehicle": "Missing Vehicle association",

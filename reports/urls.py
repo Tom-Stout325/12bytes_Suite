@@ -1,15 +1,22 @@
 from __future__ import annotations
 from django.urls import path, include
 
+from . import job_exports
 from . import views
 from .vehicle_tax_review import tax_review
 from .reporting_reviews import ReportingReviewView
 
 from .views import *
 
+from .job_expenses import customize
+
 app_name = "reports"
 
 urlpatterns = [
+    path("jobs/<int:pk>/", job_exports.profitability, name="job_profitability"),
+    path("jobs/<int:pk>/expenses/", customize, name="job_expense_customize"),
+    path("jobs/<int:pk>/pdf/", job_exports.profitability, {"download": True}, name="job_profitability_pdf"),
+    path("jobs/<int:pk>/archive/", job_exports.job_archive, name="job_archive_zip"),
     path("", views.ReportsHomeView.as_view(), name="home"),
     path("schedule-c/", views.schedule_c, name="schedule_c"),
     path("schedule-c/yoy/", views.schedule_c_yoy, name="schedule_c_yoy"),

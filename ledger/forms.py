@@ -4,6 +4,7 @@ from __future__ import annotations
 from uuid import UUID, uuid4
 
 from django import forms
+from django.forms.models import BaseInlineFormSet, inlineformset_factory
 from django.core import signing
 from django.core.exceptions import NON_FIELD_ERRORS, ValidationError
 from crispy_forms.helper import FormHelper
@@ -13,7 +14,16 @@ from django.db.models.functions import Lower
 from django.utils import timezone
 
 from ledger.equipment import AssetTransactionPurpose, posting_from_subcategory, purchase_eligible
-from ledger.models import Category, Job, Contact, SubCategory, Transaction, Team, RecurringExpense
+from ledger.models import (
+    Category,
+    Job,
+    JobSpecialRequest,
+    Contact,
+    SubCategory,
+    Transaction,
+    Team,
+    RecurringExpense,
+)
 from vehicles.models import Vehicle
 from assets.forms import PurchaseEquipmentForm
 from assets.models import Asset
@@ -166,6 +176,9 @@ class TransactionForm(EquipmentPurposeFormMixin, forms.ModelForm):
             is_active=True,
             is_business=True,
         ).order_by("sort_order", "label")
+        self.default_travel_vehicle = None if self.instance.pk else Vehicle.objects.filter(
+            business=self.business, is_active=True, is_travel_default=True,
+        ).values_list("pk", flat=True).first()
         self.fields["vehicle"].required = False
         self.fields["vehicle"].widget.attrs.setdefault("class", "form-select")
 
@@ -520,6 +533,17 @@ class ContactForm(forms.ModelForm):
 #<------------------------------------  J O B   F O R M   ---------------------------->
 
 
+AIRSPACE_CHOICES = [
+    ("A", "Class A"),
+    ("B", "Class B"),
+    ("C", "Class C"),
+    ("D", "Class D"),
+    ("E", "Class E"),
+    ("G", "Class G"),
+    ("G", "Uncontrolled"),
+]
+
+
 class JobForm(forms.ModelForm):
     """Business-scoped Job form."""
 
@@ -534,7 +558,24 @@ class JobForm(forms.ModelForm):
             "address",
             "notes",
             "is_active",
+            "is_drone_job",
+            "airspace_classifications",
+            "airspace_authorization_required",
+            "airspace_authorization_applied_for",
+            "airspace_authorization_approved",
+            "operational_waiver_required",
+            "operational_waiver_applied_for",
+            "operational_waiver_approved",
+            "visual_observer_required",
+            "visual_observer_name",
         ]
+
+    airspace_classifications = forms.MultipleChoiceField(
+        choices=AIRSPACE_CHOICES,
+        required=False,
+        label="Airspace Classification",
+        widget=forms.CheckboxSelectMultiple,
+    )
 
     def __init__(self, *args, **kwargs):
         self.business = kwargs.pop("business", None)
@@ -565,6 +606,88 @@ class JobForm(forms.ModelForm):
                     widget.attrs.setdefault("class", "form-control")
 
         self.fields["is_active"].widget.attrs.setdefault("class", "form-check-input")
+        self.fields["is_drone_job"].label = "Drone Job"
+        self.fields["is_drone_job"].widget.attrs.setdefault("class", "form-check-input")
+        self.fields["airspace_authorization_required"].label = "Authorization Required?"
+        self.fields["airspace_authorization_applied_for"].label = "Authorization Applied For?"
+        self.fields["airspace_authorization_approved"].label = "Authorization Approved?"
+        self.fields["operational_waiver_required"].label = "Waiver Required?"
+        self.fields["operational_waiver_applied_for"].label = "Waiver Applied For?"
+        self.fields["operational_waiver_approved"].label = "Waiver Approved?"
+        self.fields["visual_observer_required"].label = "Visual Observer Required?"
+        self.fields["visual_observer_name"].label = "VO Name"
+
+        for name in (
+            "airspace_authorization_required",
+            "airspace_authorization_applied_for",
+            "airspace_authorization_approved",
+            "operational_waiver_required",
+            "operational_waiver_applied_for",
+            "operational_waiver_approved",
+            "visual_observer_required",
+        ):
+            self.fields[name].widget.attrs.setdefault("class", "form-check-input")
+
+        if self.instance and self.instance.pk and not self.is_bound:
+            self.initial["airspace_classifications"] = list(self.instance.airspace_classifications or [])
+
+    def clean_airspace_classifications(self):
+        values = self.cleaned_data.get("airspace_classifications") or []
+        normalized = []
+        for value in values:
+            value = "G" if value == "UNCONTROLLED" else value
+            if value not in normalized:
+                normalized.append(value)
+        return normalized
+
+
+class JobSpecialRequestForm(forms.ModelForm):
+    class Meta:
+        model = JobSpecialRequest
+        fields = ["request"]
+        widgets = {
+            "request": forms.Textarea(
+                attrs={"class": "form-control", "rows": 3, "placeholder": "Enter a special request..."}
+            ),
+        }
+
+
+class JobSpecialRequestFormSet(BaseInlineFormSet):
+    def save_new(self, form, commit=True):
+        obj = form.save(commit=False)
+        obj.job = self.instance
+        obj.business = self.instance.business
+        if commit:
+            obj.save()
+        return obj
+
+    def save_existing(self, form, instance, commit=True):
+        obj = form.save(commit=False)
+        obj.job = self.instance
+        obj.business = self.instance.business
+        if commit:
+            obj.save()
+        return obj
+
+    def save(self, commit=True):
+        instances = super().save(commit=commit)
+        if commit:
+            for index, form in enumerate(self.forms):
+                if form.cleaned_data and not form.cleaned_data.get("DELETE") and form.instance.pk:
+                    if form.instance.sort_order != index:
+                        form.instance.sort_order = index
+                        form.instance.save(update_fields=["sort_order", "updated_at"])
+        return instances
+
+
+JobSpecialRequestFormSet = inlineformset_factory(
+    Job,
+    JobSpecialRequest,
+    form=JobSpecialRequestForm,
+    formset=JobSpecialRequestFormSet,
+    extra=1,
+    can_delete=True,
+)
 
 
 #<------------------------------------  T E A M   F O R M   ---------------------------->

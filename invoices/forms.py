@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+
 from django import forms
 from crispy_forms.helper import FormHelper
 from crispy_forms.layout import Layout, Div, Field
@@ -7,6 +9,13 @@ from crispy_forms.layout import Layout, Div, Field
 from ledger.models import Job, Contact, SubCategory, Team
 from .models import Invoice, InvoiceItem, validate_manual_invoice_number
 from .services import get_next_invoice_number_preview
+
+
+def job_invoice_number(job):
+    match = re.fullmatch(r"(?:[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*-)?([0-9]{6})", job.job_number)
+    if match and match[1][:2] == f"{job.job_year % 100:02d}":
+        return match[1]
+    return ""
 
 
 class InvoiceForm(forms.ModelForm):
@@ -34,7 +43,7 @@ class InvoiceForm(forms.ModelForm):
        
         }
 
-    def __init__(self, *args, business, **kwargs):
+    def __init__(self, *args, business, origin=None, **kwargs):
         self.business = business
         super().__init__(*args, **kwargs)
 
@@ -44,17 +53,20 @@ class InvoiceForm(forms.ModelForm):
         self.fields["status"].disabled = True
         self.fields["paid_date"].disabled = True  # controlled by Mark Paid
 
-        # Draft-only edits enforced by views; still show invoice_number placeholder
-        self.fields["invoice_number"].required = False
-        preview = get_next_invoice_number_preview(
-            business=business,
-            issue_date=self.initial.get("issue_date") or getattr(self.instance, "issue_date", None),
-        )
-        self.fields["invoice_number"].widget.attrs.setdefault("placeholder", preview)
-        self.fields["invoice_number"].help_text = (
-            "Next invoice number (preview). Leave blank to auto-assign when you save, "
-            "or manually enter a higher number."
-        )
+        number = self.fields["invoice_number"]
+        number.required = origin is not None
+        if origin:
+            proposed = job_invoice_number(origin)
+            self.initial["invoice_number"] = proposed
+            number.help_text = (
+                "From the job number. For another invoice, enter a different unused six-digit number."
+                if proposed else "This job has no standard YYNNNN number. Enter an unused six-digit invoice number."
+            )
+        else:
+            number.widget.attrs["placeholder"] = get_next_invoice_number_preview(
+                business=business, issue_date=self.initial.get("issue_date") or self.instance.issue_date,
+            )
+            number.help_text = "Leave blank to auto-assign the next number, or enter an unused number."
 
         self.helper = FormHelper()
         self.helper.form_tag = False
@@ -81,18 +93,23 @@ class InvoiceForm(forms.ModelForm):
    
         )
 
-    def clean_invoice_number(self):
-        num = (self.cleaned_data.get("invoice_number") or "").strip()
-        if not num:
-            return ""
-        issue_date = self.cleaned_data.get("issue_date") or self.instance.issue_date
-        validate_manual_invoice_number(
-            business=self.business,
-            issue_date=issue_date,
-            invoice_number=num,
-            exclude_pk=self.instance.pk if self.instance and self.instance.pk else None,
-        )
-        return num
+    def clean(self):
+        data = super().clean()
+        job, contact = data.get("job"), data.get("contact")
+        if job and job.client_id and contact and job.client_id != contact.pk:
+            self.add_error("contact", "Select the client assigned to this job.")
+        if self.instance.pk and job and job.pk != self.instance.job_id:
+            trips = self.instance.mileage_entries.filter(business=self.business, job__isnull=False)
+            if trips.exclude(job_id=job.pk).exists():
+                self.add_error("job", "Review the linked mileage before changing the invoice job.")
+        number = data.get("invoice_number")
+        if number and data.get("issue_date"):
+            try:
+                validate_manual_invoice_number(business=self.business, issue_date=data["issue_date"],
+                                               invoice_number=number, exclude_pk=self.instance.pk)
+            except forms.ValidationError as exc:
+                self.add_error("invoice_number", exc)
+        return data
 
 
 class InvoiceItemForm(forms.ModelForm):

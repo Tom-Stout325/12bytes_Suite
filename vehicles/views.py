@@ -140,6 +140,24 @@ class VehiclesHomeView(LoginRequiredMixin, TemplateView):
         return ctx
 
 
+@login_required
+@require_POST
+@transaction.atomic
+def default_travel_vehicle(request):
+    require_equipment_role(request, MANAGEMENT_ROLES)
+    lock_equipment_business(request.business)
+    vehicles = Vehicle.objects.filter(business=request.business)
+    selected = request.POST.get("vehicle", "")
+    if selected and (not selected.isascii() or not selected.isdigit() or len(selected) > 18):
+        raise Http404
+    vehicle = get_object_or_404(vehicles, pk=selected, is_active=True) if selected else None
+    vehicles.filter(is_travel_default=True).update(is_travel_default=False)
+    if vehicle:
+        vehicles.filter(pk=vehicle.pk).update(is_travel_default=True)
+    messages.success(request, "Default travel vehicle saved.")
+    return redirect("vehicles:vehicle_list")
+
+
 class VehicleListView(LoginRequiredMixin, ListView):
     model = Vehicle
     template_name = "vehicles/vehicle_list.html"
@@ -155,6 +173,7 @@ class VehicleListView(LoginRequiredMixin, ListView):
         ctx["year_choices"] = _year_choices()
         year_map = {vy.vehicle_id: vy for vy in VehicleYear.objects.filter(business=self.request.business, year=year)}
         summaries = get_yearly_mileage_summaries(business=self.request.business, year=year)
+        ctx["can_manage_tax"] = equipment_role(self.request) in MANAGEMENT_ROLES
         ctx["vehicle_rows"] = [
             {
                 "vehicle": vehicle,
@@ -312,7 +331,24 @@ class VehicleYearListView(LoginRequiredMixin, ListView):
         return ctx
 
 
-class VehicleYearCreateView(LoginRequiredMixin, EquipmentWriteMixin, CreateView):
+class AnnualReportReturnMixin:
+    def dispatch(self, request, *args, **kwargs):
+        job = job_parameter(request, "report_job")
+        self.originating_report = reverse("reports:job_profitability", args=[job.pk]) if job else None
+        return super().dispatch(request, *args, **kwargs)
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["report_return"] = self.originating_report
+        return context
+
+
+class VehicleYearCreateView(LoginRequiredMixin, EquipmentWriteMixin, AnnualReportReturnMixin, CreateView):
+    @transaction.atomic
+    def post(self, request, *args, **kwargs):
+        lock_equipment_business(request.business)
+        return super().post(request, *args, **kwargs)
+
     model = VehicleYear
     form_class = VehicleYearForm
     template_name = "vehicles/vehicle_year_form.html"
@@ -346,13 +382,15 @@ class VehicleYearCreateView(LoginRequiredMixin, EquipmentWriteMixin, CreateView)
         form.instance.business = self.request.business
         self.object = form.save()
         messages.success(self.request, "Annual vehicle record saved.")
+        if self.originating_report:
+            return redirect(self.originating_report)
         next_target = self.request.GET.get("next")
         if next_target == "detail":
             return redirect(f"{reverse('vehicles:vehicle_detail', args=[self.object.vehicle_id])}?year={self.object.year}")
         return redirect(self.get_success_url() + f"?year={self.object.year}")
 
 
-class VehicleYearUpdateView(LoginRequiredMixin, EquipmentWriteMixin, UpdateView):
+class VehicleYearUpdateView(LoginRequiredMixin, EquipmentWriteMixin, AnnualReportReturnMixin, UpdateView):
     @transaction.atomic
     def post(self, request, *args, **kwargs):
         lock_equipment_business(request.business)
@@ -374,6 +412,7 @@ class VehicleYearUpdateView(LoginRequiredMixin, EquipmentWriteMixin, UpdateView)
 
     def get_context_data(self, **kwargs):
         ctx = super().get_context_data(**kwargs)
+        ctx["can_edit_rates"] = equipment_role(self.request) in MANAGEMENT_ROLES
         ctx["year"] = getattr(self.object, "year", None) or _parse_year(self.request.GET.get("year"))
         ctx["year_choices"] = _year_choices()
         ctx["vehicle_id"] = getattr(self.object, "vehicle_id", "")
@@ -386,7 +425,7 @@ class VehicleYearUpdateView(LoginRequiredMixin, EquipmentWriteMixin, UpdateView)
         return super().form_valid(form)
 
     def get_success_url(self):
-        return reverse("vehicles:vehicle_detail", args=[self.object.vehicle_id]) + f"?year={self.object.year}"
+        return self.originating_report or reverse("vehicles:vehicle_detail", args=[self.object.vehicle_id]) + f"?year={self.object.year}"
 
 
 class VehicleYearDeleteView(LoginRequiredMixin, EquipmentWriteMixin, DeleteView):
@@ -399,6 +438,10 @@ class VehicleYearDeleteView(LoginRequiredMixin, EquipmentWriteMixin, DeleteView)
         return VehicleYear.objects.filter(business=self.request.business)
 
 
+from django.db import transaction as db_transaction
+from ledger.job_navigation import bind_job, job_parameter, job_url
+
+
 class VehicleMilesListView(LoginRequiredMixin, ListView):
     model = VehicleMiles
     template_name = "vehicles/vehicle_miles_list.html"
@@ -407,7 +450,12 @@ class VehicleMilesListView(LoginRequiredMixin, ListView):
 
     def get_queryset(self):
         year = _parse_year(self.request.GET.get("year"))
-        qs = VehicleMiles.objects.filter(business=self.request.business, date__year=year).select_related("vehicle", "job", "invoice").order_by("-date", "-id")
+        qs = VehicleMiles.objects.filter(business=self.request.business).select_related("vehicle", "job", "invoice").order_by("-date", "-id")
+        scope = job_parameter(self.request, "job")
+        if scope:
+            qs = qs.filter(job=scope)
+        if not scope or self.request.GET.get("year"):
+            qs = qs.filter(date__year=year)
         vehicle_id = self.request.GET.get("vehicle")
         if vehicle_id:
             try:
@@ -432,11 +480,22 @@ class VehicleMilesListView(LoginRequiredMixin, ListView):
             "year_choices": _year_choices(),
             "vehicles": Vehicle.objects.filter(business=self.request.business).order_by("label"),
             "vehicle_filter": vehicle_filter,
+            "job_filter": self.request.GET.get("job"),
+            "all_years": "job" in self.request.GET and not self.request.GET.get("year"),
             "logged_total": total_logged,
             "business_total": total_business,
             "other_total": (Decimal(str(total_logged)) - Decimal(str(total_business))).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP),
         })
         return ctx
+
+
+class VehicleMilesDetailView(LoginRequiredMixin, DetailView):
+    model = VehicleMiles
+    template_name = "vehicles/vehicle_miles_detail.html"
+    context_object_name = "trip"
+
+    def get_queryset(self):
+        return VehicleMiles.objects.filter(business=self.request.business, vehicle__business=self.request.business).select_related("vehicle", "job")
 
 
 class VehicleMilesCreateView(LoginRequiredMixin, EquipmentWriteMixin, CreateView):
@@ -452,6 +511,10 @@ class VehicleMilesCreateView(LoginRequiredMixin, EquipmentWriteMixin, CreateView
 
     def get_initial(self):
         initial = super().get_initial()
+        self.origin = job_parameter(self.request, "from_job", current=True)
+        if self.origin:
+            initial["date"] = timezone.localdate()
+            initial["job"] = self.origin.pk
         for key in ("invoice", "job", "vehicle"):
             value = self.request.GET.get(key)
             if value:
@@ -460,9 +523,41 @@ class VehicleMilesCreateView(LoginRequiredMixin, EquipmentWriteMixin, CreateView
 
     def form_valid(self, form):
         form.instance.business = self.request.business
+        submission = form.cleaned_data.get("submission")
+        if self.origin and submission:
+            if VehicleMiles.objects.filter(business=self.request.business, submission_id=submission).exists():
+                messages.info(self.request, "This mileage entry has already been saved.")
+                return redirect(job_url(self.origin))
+            form.instance.submission_id = submission
         self.object = form.save()
         messages.success(self.request, "Mileage entry saved.")
+        if self.origin:
+            return redirect(job_url(self.origin))
         return redirect(reverse("vehicles:vehicle_detail", args=[self.object.vehicle_id]) + f"?year={self.object.date.year}")
+
+
+    @db_transaction.atomic
+    def post(self, request, *args, **kwargs):
+        return super().post(request, *args, **kwargs)
+
+    def get_form(self, form_class=None):
+        form = super().get_form(form_class)
+        if self.origin:
+            form.bind_job_submission(self.request, self.origin)
+            invoices = form.fields["invoice"].queryset.filter(job=self.origin)
+            form.fields["invoice"].queryset = invoices
+            form.fields["invoice"].error_messages["invalid_choice"] = "Select an invoice assigned to this job."
+            if not form.is_bound:
+                matches = list(invoices.values_list("pk", flat=True)[:2])
+                form.initial["invoice"] = matches[0] if len(matches) == 1 else None
+        bind_job(form, self.origin)
+        return form
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        if self.origin:
+            context["cancel_url"] = job_url(self.origin)
+        return context
 
 
 class VehicleMilesUpdateView(LoginRequiredMixin, EquipmentWriteMixin, UpdateView):

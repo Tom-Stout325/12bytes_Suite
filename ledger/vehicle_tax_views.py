@@ -10,6 +10,8 @@ from django.views.generic import FormView
 
 from assets.permissions import MANAGEMENT_ROLES, EquipmentWriteMixin
 from ledger.equipment import lock_equipment_business
+from ledger.job_navigation import job_parameter
+from ledger.tax_locks import locked_posting_year
 from ledger.models import SubCategory, Transaction, VehicleTaxClassification
 
 
@@ -19,7 +21,7 @@ class VehicleTaxDecisionForm(forms.ModelForm):
 
     class Meta:
         model = VehicleTaxClassification
-        fields = ("classification", "allocation", "original_posting", "reason")
+        fields = ("classification", "allocation", "business_percent", "original_posting", "reason")
 
     def __init__(self, *args, business, target, **kwargs):
         super().__init__(*args, **kwargs)
@@ -63,11 +65,13 @@ class VehicleTaxDecisionView(LoginRequiredMixin, EquipmentWriteMixin, FormView):
         ).select_related("actor").order_by("-created_at", "-pk")
 
     def get(self, request, *args, **kwargs):
+        self.report_job = job_parameter(request, "report_job")
         self.target = self.get_target()
         return super().get(request, *args, **kwargs)
 
     @transaction.atomic
     def post(self, request, *args, **kwargs):
+        self.report_job = job_parameter(request, "report_job")
         lock_equipment_business(request.business)
         self.target = self.get_target(lock=True)
         return super().post(request, *args, **kwargs)
@@ -80,7 +84,7 @@ class VehicleTaxDecisionView(LoginRequiredMixin, EquipmentWriteMixin, FormView):
         latest = self.history().first()
         if latest:
             initial.update(
-                revision=latest.pk, classification=latest.classification, allocation=latest.allocation,
+                revision=latest.pk, classification=latest.classification, allocation=latest.allocation, business_percent=latest.business_percent,
                 original_posting=latest.original_posting_id,
             )
         return initial
@@ -90,10 +94,13 @@ class VehicleTaxDecisionView(LoginRequiredMixin, EquipmentWriteMixin, FormView):
 
     def get_context_data(self, **kwargs):
         return super().get_context_data(
-            target=self.target, is_posting=self.target_model is Transaction, history=self.history()[:10], **kwargs,
+            report_job=self.report_job, target=self.target, is_posting=self.target_model is Transaction, history=self.history()[:10], **kwargs,
         )
 
     def form_valid(self, form):
+        if isinstance(self.target, Transaction) and locked_posting_year(self.request.business, self.target):
+            form.add_error(None, "The vehicle tax year is locked.")
+            return self.form_invalid(form)
         if isinstance(self.target, Transaction) and form.cleaned_data["posting_version"] != form.initial["posting_version"]:
             form.add_error(None, "The posting changed. Reload it before recording a tax decision.")
             return self.form_invalid(form)
@@ -105,6 +112,8 @@ class VehicleTaxDecisionView(LoginRequiredMixin, EquipmentWriteMixin, FormView):
         decision.actor = self.request.user
         decision.save()
         messages.success(self.request, "Vehicle tax classification recorded.")
+        if self.report_job:
+            return redirect("reports:job_profitability", pk=self.report_job.pk)
         if self.target_model is Transaction:
             return redirect("ledger:transaction_detail", pk=self.target.pk)
         return redirect("ledger:subcategory_update", pk=self.target.pk)

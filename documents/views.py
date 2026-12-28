@@ -1,18 +1,22 @@
 from __future__ import annotations
 
+import os
+
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.core.paginator import Paginator
 from django.db.models import Q
-from django.http import HttpRequest, HttpResponse
+from django.http import FileResponse, Http404, HttpRequest, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.template.loader import render_to_string
 from django.urls import reverse_lazy
+from django.utils.text import get_valid_filename
+from django.views import View
 from django.views.generic import CreateView, DeleteView, DetailView, ListView
 
 from .forms import DroneIncidentReportForm, GeneralDocumentForm, SOPDocumentForm
-from .models import DroneIncidentReport, GeneralDocument, SOPDocument
+from .models import DroneIncidentReport, GeneralDocument, JobDocument, SOPDocument
 
 try:
     from weasyprint import CSS, HTML
@@ -195,3 +199,24 @@ class GeneralDocumentDeleteView(LoginRequiredMixin, DeleteView):
     def post(self, request, *args, **kwargs):
         messages.success(request, "Document deleted successfully.")
         return super().post(request, *args, **kwargs)
+
+
+class JobDocumentDownloadView(LoginRequiredMixin, View):
+    def get(self, request, job_pk, pk):
+        document = get_object_or_404(
+            JobDocument.objects.select_related("job"),
+            pk=pk,
+            job_id=job_pk,
+            business=request.business,
+            job__business=request.business,
+        )
+        if not document.file:
+            raise Http404("Document file is unavailable.")
+
+        try:
+            opened_file = document.file.open("rb")
+        except (FileNotFoundError, OSError):
+            raise Http404("Document file is unavailable.")
+
+        filename = get_valid_filename(os.path.basename(document.original_filename or document.file.name))
+        return FileResponse(opened_file, as_attachment=True, filename=filename or "job-document")

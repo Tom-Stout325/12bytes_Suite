@@ -1,0 +1,11 @@
+{% extends "index.html" %}
+{% block title %}Customize expense breakdown | MoneyPro{% endblock %}
+{% block content %}<div class="container py-3">
+<h1 class="h4">Customize actual expense breakdown</h1>
+<p>Select the subcategories to display individually on this business’s job reports. All other costs appear together.</p>
+<form method="post">{% csrf_token %}
+<fieldset><legend class="h6">{{ form.subcategories.label }}</legend>{{ form.errors }}{{ form.subcategories }}</fieldset>
+<div class="d-flex flex-wrap gap-2 mt-3"><button class="btn btn-primary" name="action" value="apply">Apply</button>
+<a class="btn btn-outline-secondary" href="{% url 'reports:job_profitability' job.pk %}">Cancel</a>
+<button class="btn btn-outline-secondary" name="action" value="reset">Reset to Default</button></div></form>
+</div>{% endblock %}

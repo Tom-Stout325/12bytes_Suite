@@ -63,6 +63,24 @@ def _is_meals_like(sc: SubCategory) -> bool:
     return slug == "meals" or slug.endswith("-meals")
 
 
+def ordinary_expense_deduction(posting, meals_rate=Decimal("0.50")):
+    """Signed tax amount for an ordinary expense after vehicle and capital review."""
+    sc = posting.subcategory
+    if not sc:
+        return None
+    if not posting.category.tax_reports or not sc.tax_enabled or sc.deduction_rule == SubCategory.DeductionRule.NONDEDUCTIBLE:
+        return Decimal("0.00")
+    if not (sc.schedule_c_line or posting.category.schedule_c_line):
+        return None
+    return ordinary_deductible_portion(sc, posting.effective_amount, meals_rate)
+
+
+def ordinary_deductible_portion(sc, amount, meals_rate):
+    if sc.deduction_rule == SubCategory.DeductionRule.MEALS_50 or _is_meals_like(sc):
+        return amount * meals_rate
+    return amount
+
+
 def _transport_is_rental(t: Transaction) -> bool:
     """Best-effort rental-car detection across enum/string variants."""
 
@@ -234,8 +252,7 @@ def _expense_buckets(
             if rule == SubCategory.DeductionRule.NONDEDUCTIBLE:
                 continue
 
-            if rule == SubCategory.DeductionRule.MEALS_50 or _is_meals_like(sc):
-                amt = (amt * meals_rate)
+            amt = ordinary_deductible_portion(sc, amt, meals_rate)
 
         if amt == 0:
             continue

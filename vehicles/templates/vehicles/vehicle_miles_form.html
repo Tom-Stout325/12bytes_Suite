@@ -1,1 +1,32 @@
-{% extends "index.html" %}{% load static %}{% block title %}Mileage Entry | MoneyPro{% endblock %}{% block extra_css %}<link rel="stylesheet" href="{% static 'vehicles/vehicles.css' %}">{% endblock %}{% block content %}<div class="vehicle-shell"><section class="vehicle-section-card"><div class="vehicle-section-head"><div><div class="vehicle-eyebrow">Mileage entry</div><h1 class="vehicle-title mb-1">{% if object %}Edit mileage entry{% else %}Add mileage entry{% endif %}</h1><div class="vehicle-subtitle">Use begin and end odometer to keep annual totals accurate.</div></div><a class="btn btn-outline-secondary" href="{% url 'vehicles:vehicle_miles_list' %}">Back</a></div><form method="post" novalidate>{% csrf_token %}<div class="row g-3">{% if form.non_field_errors %}<div class="col-12"><div class="alert alert-danger">{{ form.non_field_errors }}</div></div>{% endif %}<div class="col-12 col-md-4">{{ form.date.label_tag }}{{ form.date }}</div><div class="col-12 col-md-8">{{ form.vehicle.label_tag }}{{ form.vehicle }}</div><div class="col-12 col-md-4">{{ form.mileage_type.label_tag }}{{ form.mileage_type }}</div><div class="col-12 col-md-4">{{ form.begin.label_tag }}{{ form.begin }}</div><div class="col-12 col-md-4">{{ form.end.label_tag }}{{ form.end }}</div><div class="col-12 col-md-6">{{ form.job.label_tag }}{{ form.job }}</div><div class="col-12 col-md-6">{{ form.invoice.label_tag }}{{ form.invoice }}<div class="form-text">Link mileage to an invoice when you want invoice review totals to show it.</div></div><div class="col-12">{{ form.notes.label_tag }}{{ form.notes }}</div><div class="col-12 d-flex justify-content-end gap-2"><a class="btn btn-outline-secondary" href="{% url 'vehicles:vehicle_miles_list' %}">Cancel</a><button class="btn btn-primary">Save mileage entry</button></div></div></form></section></div>{% endblock %}
+{% extends "index.html" %}{% load static %}
+{% block title %}Mileage Entry | MoneyPro{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'vehicles/vehicles.css' %}">{% endblock %}
+{% block content %}
+<div class="vehicle-shell"><section class="vehicle-section-card">
+  <div class="vehicle-section-head">
+    <div><h1 class="vehicle-title mb-1">{% if object %}Edit{% else %}Add{% endif %} mileage entry</h1>
+      <div class="vehicle-subtitle">Use begin and end odometer readings to calculate the distance.</div></div>
+    {% url 'vehicles:vehicle_miles_list' as mileage_list %}
+    <a class="btn btn-outline-secondary" href="{{ cancel_url|default:mileage_list }}">Back</a>
+  </div>
+  <form method="post" novalidate>
+    {% csrf_token %}{% include "ledger/jobs/_single_submit.html" %}
+    {% if form.errors %}<div class="alert alert-danger" role="alert"><strong>Mileage entry could not be saved.</strong>
+      {{ form.non_field_errors }}
+      <ul class="mb-0">{% for field in form %}{% if field.errors %}<li><a href="#{{ field.id_for_label }}">{{ field.label }}</a> · {{ field.errors|join:", " }}</li>{% endif %}{% endfor %}</ul>
+    </div>{% endif %}
+    {% for hidden in form.hidden_fields %}{{ hidden }}{% endfor %}
+    <div class="row g-3">
+      {% for field in form.visible_fields %}<div class="col-12 {% if field.name != 'notes' %}col-md-6{% endif %}">
+        {{ field.label_tag }}{{ field }}
+        {% if field.errors %}<div class="invalid-feedback d-block" id="{{ field.auto_id }}_error">{{ field.errors }}</div>{% endif %}
+        {% if field.name == "invoice" %}<div class="form-text">Optional invoice associated with this trip.</div>{% endif %}
+      </div>{% endfor %}
+      <div class="col-12 d-flex justify-content-end gap-2">
+        <a class="btn btn-outline-secondary" href="{{ cancel_url|default:mileage_list }}">Cancel</a>
+        <button class="btn btn-primary" type="submit">Save mileage entry</button>
+      </div>
+    </div>
+  </form>
+</section></div>
+{% endblock %}

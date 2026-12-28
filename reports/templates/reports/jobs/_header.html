@@ -1,0 +1,22 @@
+<header class="job-report-header">
+  <div>
+    <h1>{{ title }}</h1>
+    <p class="mb-2"><strong>{{ job.business.name }}</strong><br>{{ job.job_number }} · {{ job.label }}</p>
+    <dl><dt>Client</dt><dd>{{ job.client.display_name|default:"Unassigned" }}</dd>
+      <dt>Job year</dt><dd>{{ job.job_year }}</dd>
+      <dt>Location</dt><dd>{{ job.city|default:"Location unavailable" }}{% if job.address %}<br>{{ job.address }}{% endif %}</dd>
+      {% for plan in plans %}{% if plan.start_date or plan.end_date %}<dt>Operations dates · {{ plan.event_name }}</dt><dd>{{ plan.start_date|default:"Unspecified" }} – {{ plan.end_date|default:"Unspecified" }}</dd>{% endif %}{% endfor %}
+    </dl>
+  </div>
+  <div>
+    {% if interactive %}<nav aria-label="Report actions" class="d-flex flex-wrap gap-2 mb-3 justify-content-md-end">
+      <a class="btn btn-outline-secondary" href="{% url 'ledger:job_detail' job.pk %}">Back</a>
+      <a class="btn btn-outline-primary" href="{% url 'reports:job_profitability' job.pk %}?print=1">Print Report</a>
+      <a class="btn btn-primary" href="{% url 'reports:job_profitability_pdf' job.pk %}">Download PDF</a>
+    </nav>{% endif %}
+    <dl><dt>Operational status</dt><dd>{% if job.is_active %}Active{% else %}Inactive{% endif %}</dd>
+      {% if job.archived_at %}<dt>Archive status</dt><dd>Archived {{ job.archived_at|date:"M j, Y" }}</dd>{% endif %}
+      <dt>Report generation date</dt><dd>{{ figures.generated }}</dd>
+    </dl>
+  </div>
+</header>

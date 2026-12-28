@@ -10,6 +10,7 @@ from django.utils import timezone
 from ledger.models import Category, SubCategory, Transaction, VehicleTaxClassification
 from ledger.reporting_treatment import book_postings
 from ledger.vehicle_tax_choices import VehicleTaxAllocation as Allocation, VehicleTaxClass as TaxClass
+from vehicles.mileage_rates import mileage_total, trip_rates
 from vehicles.models import Vehicle, VehicleLoanPayment, VehicleMiles, VehicleYear
 
 ZERO = Decimal("0.00")
@@ -18,6 +19,7 @@ Line = Category.ScheduleCLine
 COVERED = {TaxClass.OPERATING, TaxClass.LEASE}
 DEPRECIATION = {TaxClass.DEPRECIATION, TaxClass.SECTION_179, TaxClass.BONUS}
 LINES = {
+    TaxClass.SHORT_RENTAL: Line.TRAVEL,
     TaxClass.OPERATING: Line.CAR_TRUCK, TaxClass.LEASE: Line.RENT_LEASE_VEHICLES,
     TaxClass.PARKING_TOLLS: Line.CAR_TRUCK, TaxClass.INTEREST: Line.INTEREST_OTHER,
     TaxClass.PROPERTY_TAX: Line.TAXES_LICENSES,
@@ -47,6 +49,16 @@ class ClassifiedPosting:
     allowable_amount: Decimal | None
     schedule_c_line: str = ""
     vehicle_ids: tuple[int, ...] = ()
+    covered_by_mileage: bool = False
+    business_percent: Decimal | None = None
+
+    @property
+    def covered_amount(self):
+        if not self.covered_by_mileage:
+            return ZERO
+        if self.allocation == Allocation.PERCENT and self.business_percent is not None:
+            return money(self.signed_amount * self.business_percent / 100)
+        return self.signed_amount
 
 
 @dataclass
@@ -56,6 +68,7 @@ class VehicleTaxResult:
     vehicle_id: int | None
     attribution: str = "vehicle"
     vehicle_year_id: int | None = None
+    selected_method: str = ""
     method: str | None = None
     business_miles: Decimal = ZERO
     mileage_entry_count: int = 0
@@ -63,6 +76,8 @@ class VehicleTaxResult:
     scheduled_interest: Decimal = ZERO
     total_miles: Decimal | None = None
     mileage_rate: Decimal | None = None
+    rate_periods: list = field(default_factory=list)
+    rate_rows: list = field(default_factory=list)
     business_use_ratio: Decimal | None = None
     allocation_source: str = "unavailable"
     interest_source: str = ""
@@ -102,24 +117,27 @@ class VehicleTaxResult:
         self.schedule_c_lines[line] = self.schedule_c_lines.get(line, ZERO) + amount
 
 
-def _postings(business, year, *, posting_id=None, vehicle_id=None):
+def with_effective_decisions(queryset, business):
+    # A newly saved default cannot rewrite an older entry.
     revisions = VehicleTaxClassification.objects.filter(business=business).order_by("-created_at", "-pk")
-    queryset = Transaction.objects.filter(business=business, date__year=year)
-    if posting_id is not None:
-        queryset = queryset.filter(pk=posting_id)
-    if vehicle_id is not None:
-        queryset = queryset.filter(Q(vehicle_id=vehicle_id) | Q(asset__vehicle__pk=vehicle_id))
-    queryset = queryset.select_related(
-        "category", "subcategory", "asset__vehicle", "vehicle",
-    ).annotate(
+    return queryset.annotate(
         reviewed_id=Subquery(revisions.filter(posting_id=OuterRef("pk")).values("pk")[:1]),
         default_id=Subquery(revisions.filter(
             subcategory_id=OuterRef("subcategory_id"), effective_from__lte=OuterRef("date"),
             created_at__lte=OuterRef("created_at"),
         ).values("pk")[:1]),
     )
-    if posting_id is None:
-        queryset = queryset.filter(
+
+
+def _postings(business, year, *, posting_id=None, vehicle_id=None, include_ids=()):
+    queryset = with_effective_decisions(Transaction.objects.filter(business=business, date__year=year), business)
+    queryset = queryset.select_related("category", "subcategory", "asset__vehicle", "vehicle")
+    if vehicle_id is not None:
+        queryset = queryset.filter(Q(vehicle_id=vehicle_id) | Q(asset__vehicle__pk=vehicle_id))
+    if posting_id is not None:
+        queryset = queryset.filter(pk=posting_id)
+    else:
+        queryset = queryset.filter(Q(pk__in=include_ids) | Q(subcategory__requires_transport=True) |
             Q(vehicle__isnull=False) | Q(asset__vehicle__isnull=False) | ~Q(transport_type="")
             | Q(subcategory__requires_vehicle=True) | Q(reviewed_id__isnull=False) | Q(default_id__isnull=False)
             | Q(asset__isnull=True, subcategory__schedule_c_line=Line.CAR_TRUCK)
@@ -143,9 +161,15 @@ def _vehicle_results(business, year, vehicle_ids, *, requested_vehicle_id=None):
     totals = {r["vehicle_id"]: r for r in trips.values("vehicle_id").annotate(
         miles=Sum("total", filter=Q(mileage_type=VehicleMiles.MileageType.BUSINESS)),
         latest_end=Max(Subquery(latest.values("end")[:1])),
-        count=Count("pk"),
+        count=Count("pk", filter=Q(mileage_type=VehicleMiles.MileageType.BUSINESS)),
+        missing_distance=Count("pk", filter=Q(mileage_type=VehicleMiles.MileageType.BUSINESS, total__isnull=True)),
         logged=Sum("total"),
     )}
+    period_trips = defaultdict(list)
+    scheduled_ids = [row.vehicle_id for row in rows if row.mileage_rate_periods]
+    if scheduled_ids:
+        for vid, day, miles in trips.filter(vehicle_id__in=scheduled_ids, mileage_type=VehicleMiles.MileageType.BUSINESS).values_list("vehicle_id","date","total"):
+            period_trips[vid].append((day, miles))
     results = {}
     for vehicle_id in sorted(vehicle_ids):
         row = annual.get(vehicle_id)
@@ -160,7 +184,9 @@ def _vehicle_results(business, year, vehicle_ids, *, requested_vehicle_id=None):
             result.review.append(ReviewItem("missing_vehicle_year"))
             continue
         result.vehicle_year_id = row.pk
-        result.mileage_rate = row.standard_mileage_rate
+        result.selected_method = row.deduction_method
+        result.rate_periods = row.mileage_rate_periods
+        result.mileage_rate = None if row.mileage_rate_periods else row.standard_mileage_rate
         if row.deduction_method_confirmed and row.deduction_method in Method.values:
             result.method = row.deduction_method
         else:
@@ -183,10 +209,19 @@ def _vehicle_results(business, year, vehicle_ids, *, requested_vehicle_id=None):
             if (asset and asset.business_id == business.pk and service_date and service_date.year == year
                     and (asset.section_179_amount or asset.depreciation_method == asset.DepreciationMethod.SECTION_179)):
                 result.review.append(ReviewItem("incompatible_smr_asset_section_179"))
-            if result.mileage_rate is None:
+            if trip.get("missing_distance"):
+                result.review.append(ReviewItem("missing_trip_distance"))
+            if result.rate_periods:
+                result.rate_rows = trip_rates(period_trips[vehicle_id], result.rate_periods, None)
+                for period, _, rate, amount in result.rate_rows:
+                    if amount is None:
+                        result.review.append(ReviewItem("missing_period_rate" if rate is None else "missing_trip_distance"))
+            elif result.mileage_rate is None:
                 result.review.append(ReviewItem("missing_mileage_rate"))
-            elif not any(item.code == "invalid_annual_mileage" for item in result.review):
-                result.mileage_deduction = money(result.business_miles * result.mileage_rate)
+            else:
+                result.rate_rows = [("", result.business_miles, result.mileage_rate, money(result.business_miles * result.mileage_rate))]
+            if not result.review:
+                result.mileage_deduction = mileage_total(result.rate_rows)
                 result.add_line(Line.CAR_TRUCK, result.mileage_deduction)
     return results, annual
 
@@ -203,9 +238,11 @@ def _classification(tx, revisions):
     return "", "", "", ""
 
 
-def _attribution(tx, business_id, classification):
+def _attribution(tx, business_id, classification, allocation):
     if any(record.business_id != business_id for record in (tx.category, tx.subcategory, tx.vehicle, tx.asset) if record):
         return None, "unassigned", "inconsistent_business"
+    if tx.subcategory.requires_transport and not tx.transport_type:
+        return None, "unassigned", "missing_transport"
     if tx.vehicle_id and tx.transport_type == "rental_car":
         return None, "unassigned", "conflicting_rental_attribution"
     linked = getattr(tx.asset, "vehicle", None)
@@ -219,6 +256,10 @@ def _attribution(tx, business_id, classification):
         return None, "unassigned", "asset_only_vehicle"
     if tx.transport_type == "rental_car" and not tx.asset_id:
         return None, "rental", ""
+    if tx.transport_type == "personal_vehicle" and allocation == Allocation.PERSONAL:
+        return None, "unassigned", ""
+    if tx.transport_type == "personal_vehicle" and classification != TaxClass.PERSONAL:
+        return None, "unassigned", "personal_vehicle_method_unknown"
     if classification in {TaxClass.PERSONAL, TaxClass.PRINCIPAL, TaxClass.ACQUISITION, TaxClass.REIMBURSEMENT}:
         return None, "unassigned", ""
     return None, "unassigned", "missing_vehicle"
@@ -233,12 +274,12 @@ def _candidate(tx, classification, source):
         return False
     return bool(
         classification or source == "reviewed" or tx.vehicle_id or getattr(tx.asset, "vehicle", None)
-        or tx.transport_type or tx.subcategory.requires_vehicle
+        or tx.transport_type or tx.subcategory.requires_vehicle or tx.subcategory.requires_transport
         or (not tx.asset_id and (tx.subcategory.schedule_c_line or tx.category.schedule_c_line) == Line.CAR_TRUCK)
     )
 
 
-def _refund_issue(tx, attribution, decisions, facts):
+def _refund_issue(tx, attribution, decisions, facts, percentages):
     if not tx.is_refund:
         return ""
     decision = decisions.get(tx.reviewed_id)
@@ -250,12 +291,20 @@ def _refund_issue(tx, attribution, decisions, facts):
     if original.date.year != tx.date.year:
         return "cross_year_refund"
     original_fact = facts.get(original.pk)
-    if not original_fact or original.date > tx.date or original_fact[:5] != attribution[:5] or original_fact[5]:
+    if not original_fact or original.date > tx.date or original_fact[:5] != attribution[:5] or original_fact[5] or percentages[original.pk] != percentages[tx.pk]:
         return "refund_classification_mismatch"
     return ""
 
 
-def _allow(tx, result, classification, allocation):
+def _tax_excluded_expense(tx):
+    return (tx.trans_type == Transaction.TransactionType.EXPENSE and
+            (not tx.category.tax_reports or not tx.subcategory.tax_enabled
+             or tx.subcategory.deduction_rule == SubCategory.DeductionRule.NONDEDUCTIBLE))
+
+
+def _allow(tx, result, classification, allocation, percent):
+    if _tax_excluded_expense(tx):
+        return ZERO, ""
     if not classification:
         if tx.trans_type == Transaction.TransactionType.ASSET:
             return ZERO, ""
@@ -275,17 +324,18 @@ def _allow(tx, result, classification, allocation):
         return ZERO, ""
     if tx.trans_type != Transaction.TransactionType.EXPENSE:
         return None, "unexpected_posting_type"
-    if not tx.category.tax_reports or not tx.subcategory.tax_enabled or tx.subcategory.deduction_rule == SubCategory.DeductionRule.NONDEDUCTIBLE:
-        return ZERO, ""
     if tx.subcategory.deduction_rule != SubCategory.DeductionRule.FULL:
         return None, "conflicting_deduction_rule"
     if result.attribution == "vehicle" and not result.method:
         return None, "missing_or_unconfirmed_election"
-    if result.attribution == "rental" and classification not in COVERED | {TaxClass.PARKING_TOLLS}:
+    if classification == TaxClass.SHORT_RENTAL and result.attribution != "rental":
+        return None, "unsupported_rental_classification"
+    if result.attribution == "rental" and classification not in COVERED | {TaxClass.SHORT_RENTAL, TaxClass.PARKING_TOLLS}:
         return None, "unsupported_rental_classification"
     if classification in COVERED and result.method == Method.STANDARD_MILEAGE:
-        result.smr_covered_expenses += tx.effective_amount
-        return ZERO, ""
+        return ZERO, "covered_by_standard_mileage"
+    if allocation == Allocation.PERCENT and percent is not None:
+        return money(tx.effective_amount * percent / 100), ""
     if allocation in {Allocation.ALLOCATED, Allocation.DIRECT}:
         return tx.effective_amount, ""
     if allocation == Allocation.ANNUAL and result.business_use_ratio is not None and classification != TaxClass.PARKING_TOLLS:
@@ -326,21 +376,32 @@ def _interest(result, annual, scheduled):
         result.add_line(Line.INTEREST_OTHER, result.eligible_interest)
 
 
-def calculate_vehicle_tax(*, business, year: int, vehicle_id: int | None = None) -> tuple[VehicleTaxResult, ...]:
+def calculate_vehicle_tax(*, business, year: int, vehicle_id: int | None = None, proposals=None) -> tuple[VehicleTaxResult, ...]:
     """Evaluate vehicle postings once and return vehicle, rental, and unassigned results."""
     requested_vehicle_id = vehicle_id
-    postings = _postings(business, year, vehicle_id=requested_vehicle_id)
+    proposals = proposals or {}
+    postings = _postings(business, year, vehicle_id=requested_vehicle_id, include_ids=proposals)
     revision_ids = {pk for tx in postings for pk in (tx.reviewed_id, tx.default_id) if pk}
     revisions = VehicleTaxClassification.objects.filter(
         business=business, pk__in=revision_ids,
     ).select_related("original_posting").in_bulk()
     facts = {}
     sources = {}
+    percentages = {}
     for tx in postings:
+        proposal = proposals.get(tx.pk, {})
+        if "vehicle" in proposal:
+            tx.vehicle = proposal["vehicle"]
+            tx.transport_type = "business_vehicle"
         classification, allocation, source, issue = _classification(tx, revisions)
+        decision = revisions.get(tx.reviewed_id or tx.default_id)
+        percentages[tx.pk] = decision.business_percent if decision else None
+        if "classification" in proposal:
+            classification, allocation, source, issue = proposal["classification"], proposal["allocation"], "reviewed", ""
+            percentages[tx.pk] = proposal.get("business_percent")
         if not _candidate(tx, classification, source):
             continue
-        vehicle_id, attribution, attribution_issue = _attribution(tx, business.pk, classification)
+        vehicle_id, attribution, attribution_issue = _attribution(tx, business.pk, classification, allocation)
         facts[tx.pk] = (vehicle_id, attribution, classification, allocation, attribution_issue, issue)
         sources[tx.pk] = source
 
@@ -360,9 +421,16 @@ def calculate_vehicle_tax(*, business, year: int, vehicle_id: int | None = None)
         )
         signed = tx.effective_amount
         book = signed if tx.pk in booked else ZERO
-        issue = issue or attribution_issue or _refund_issue(tx, facts[tx.pk], revisions, facts)
-        allowed, issue = (None, issue) if issue else _allow(tx, result, classification, allocation)
+        if _tax_excluded_expense(tx) and not issue and attribution_issue != "inconsistent_business":
+            attribution_issue = ""
+        issue = issue or attribution_issue or _refund_issue(tx, facts[tx.pk], revisions, facts, percentages)
+        allowed, issue = (None, issue) if issue else _allow(tx, result, classification, allocation, percentages[tx.pk])
+        covered = issue == "covered_by_standard_mileage"
+        if covered:
+            issue = ""
         line = LINES.get(classification, "")
+        if attribution == "rental" and classification in {TaxClass.OPERATING, TaxClass.SHORT_RENTAL}:
+            line = Line.TRAVEL
         if issue:
             result.review.append(ReviewItem(issue, tx.pk, signed))
         if allowed is not None and line and classification != TaxClass.INTEREST:
@@ -377,9 +445,12 @@ def calculate_vehicle_tax(*, business, year: int, vehicle_id: int | None = None)
         vehicle_ids = tuple(sorted({
             vehicle.pk for vehicle in related_vehicles if vehicle and vehicle.business_id == business.pk
         }))
-        result.postings.append(ClassifiedPosting(
-            tx.pk, tx.trans_type, classification, allocation, sources[tx.pk], signed, book, allowed, line, vehicle_ids,
-        ))
+        posting = ClassifiedPosting(
+            tx.pk, tx.trans_type, classification, allocation, sources[tx.pk],
+            signed, book, allowed, line, vehicle_ids, covered, percentages[tx.pk],
+        )
+        result.postings.append(posting)
+        result.smr_covered_expenses += posting.covered_amount
 
     scheduled = dict(VehicleLoanPayment.objects.filter(
         business=business, loan__business=business, loan__vehicle_id__in=results, payment_date__year=year,
@@ -410,36 +481,27 @@ def calculate_vehicle_tax(*, business, year: int, vehicle_id: int | None = None)
 
 
 def posting_tax_summary(posting):
-    """Return a classification and election preview without calculating a full year."""
-    if not (posting.vehicle_id or posting.asset_id or posting.transport_type
-            or posting.subcategory.requires_vehicle or posting.subcategory.vehicle_tax_defaults.filter(business_id=posting.business_id).exists()
-            or posting.vehicle_tax_decisions.filter(business_id=posting.business_id).exists()):
+    """Describe the posting using the same treatment shown in annual and job reports."""
+    sc = posting.subcategory
+    if not sc or not (posting.vehicle_id or posting.asset_id or posting.transport_type or sc.requires_vehicle
+                      or sc.requires_transport or sc.vehicle_tax_defaults.filter(business=posting.business).exists()
+                      or posting.vehicle_tax_decisions.filter(business=posting.business).exists()):
         return ""
-    tx = next(iter(_postings(posting.business, posting.date.year, posting_id=posting.pk)), None)
-    if tx is None:
-        return ""
-    revisions = VehicleTaxClassification.objects.filter(
-        business=posting.business, pk__in=[tx.reviewed_id, tx.default_id],
-    ).in_bulk()
-    classification, allocation, source, issue = _classification(tx, revisions)
-    if not _candidate(tx, classification, source):
-        return ""
-    vehicle_id, attribution, attribution_issue = _attribution(tx, tx.business_id, classification)
-    if issue or attribution_issue or not classification or tx.is_refund or classification in DEPRECIATION | {TaxClass.REIMBURSEMENT}:
-        return "Vehicle tax treatment needs review."
-    label = TaxClass(classification).label
-    if attribution == "vehicle":
-        method = VehicleYear.objects.filter(
-            business_id=tx.business_id, vehicle_id=vehicle_id, year=tx.date.year, deduction_method_confirmed=True,
-        ).values_list("deduction_method", flat=True).first()
-        if method not in Method.values:
-            return f"{label} · Annual vehicle deduction method needs review."
-        if method == Method.STANDARD_MILEAGE and classification in COVERED:
-            return f"{label} · Covered by standard mileage."
-        if not allocation and classification in LINES:
-            return f"{label} · Business-use allocation needs review."
-        return f"{label} · {Method(method).label}."
-    if attribution == "rental" and not allocation:
-        return f"{label} · Rental business-use allocation needs review."
-    return label
+    from vehicles.tax_status import status_text
 
+    for result in calculate_vehicle_tax(business=posting.business, year=posting.date.year):
+        for item in result.postings:
+            if item.posting_id != posting.pk:
+                continue
+            issue = next((r.code for r in result.review if r.posting_id == posting.pk), None)
+            if issue:
+                return status_text(issue)[0]
+            label = TaxClass(item.classification).label
+            if item.covered_by_mileage:
+                return f"{label} · Covered by standard mileage."
+            if item.allowable_amount is not None:
+                return f"{label} · Separate deduction {item.allowable_amount:,.2f}."
+            return label
+    if posting.transport_type == "rental_car":
+        return "Ordinary travel expense · Review the expense subcategory for its deduction rule."
+    return ""

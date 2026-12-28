@@ -4,6 +4,9 @@ from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.core.files.base import ContentFile
+from django.core.exceptions import ValidationError
+from django.db import IntegrityError, transaction
+from django.db.models import Q
 from django.forms import inlineformset_factory
 from django.http import FileResponse, Http404, HttpRequest, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
@@ -18,6 +21,7 @@ from .services import (
     mark_paid,
     render_invoice_pdf_bytes,
     send_invoice,
+    snapshot_bill_to,
     void_invoice,
 )
 
@@ -30,6 +34,9 @@ class BusinessScopedMixin:
         return b
 
 
+from ledger.job_navigation import bind_job, job_parameter, job_url
+
+
 class InvoiceListView(LoginRequiredMixin, BusinessScopedMixin, ListView):
     model = Invoice
     template_name = "invoices/invoice_list.html"
@@ -37,8 +44,22 @@ class InvoiceListView(LoginRequiredMixin, BusinessScopedMixin, ListView):
     paginate_by = 25
 
     def get_queryset(self):
+        scope = job_parameter(self.request, "job")
+        invoices = Invoice.objects.filter(business=self.get_business())
+        if scope:
+            invoices = invoices.filter(job=scope)
+        status = self.request.GET.get("status")
+        if status in Invoice.Status.values:
+            invoices = invoices.filter(status=status)
+        term = self.request.GET.get("q", "").strip()
+        if term:
+            invoices = invoices.filter(Q(invoice_number__icontains=term) | Q(contact__display_name__icontains=term)
+                                       | Q(job__label__icontains=term) | Q(job__job_number__icontains=term))
+        year = self.request.GET.get("year", "")
+        if year.isascii() and year.isdigit() and len(year) == 4 and int(year):
+            invoices = invoices.filter(issue_date__year=int(year))
         return (
-            Invoice.objects.filter(business=self.get_business())
+            invoices
             .select_related("contact", "job")
             .order_by("-issue_date", "-id")
         )
@@ -64,38 +85,20 @@ class InvoiceDetailView(LoginRequiredMixin, BusinessScopedMixin, DetailView):
         business = self.get_business()
         recalc_totals(invoice=invoice, save=False)
 
-        # ------------------------------------------------------------------
-        # Mileage entries linked to this invoice (UNCHANGED from your version)
-        # ------------------------------------------------------------------
-        try:
-            from vehicles.models import VehicleMiles
-            from django.db.models import Sum, Value
-            from django.db.models.functions import Coalesce
+        from collections import defaultdict
+        from vehicles.mileage_rates import mileage_total, trip_rates
+        from vehicles.models import VehicleMiles, VehicleYear
+        from vehicles.tax_calculation import calculate_vehicle_tax
 
-            mileage_qs = (
-                VehicleMiles.objects.filter(business=business, invoice=invoice)
-                .select_related("vehicle", "job")
-                .order_by("date", "pk")
-            )
-            ctx["mileage_entries"] = list(mileage_qs)
-            ctx["mileage_total_miles"] = mileage_qs.aggregate(
-                t=Coalesce(Sum("total"), Value(Decimal("0.0")))
-            )["t"]
-            mileage_deduction_total = Decimal("0.00")
-            for entry in ctx["mileage_entries"]:
-                try:
-                    vy = entry.vehicle.years.filter(business=business, year=entry.date.year).first()
-                    if vy and entry.mileage_type == entry.MileageType.BUSINESS and vy.standard_mileage_deduction is not None and vy.business_miles:
-                        rate = Decimal(str(vy.standard_mileage_rate or 0))
-                        miles = Decimal(str(entry.total or 0))
-                        mileage_deduction_total += (miles * rate)
-                except Exception:
-                    continue
-            ctx["mileage_deduction_total"] = mileage_deduction_total.quantize(Decimal("0.01"))
-        except Exception:
-            ctx["mileage_entries"] = []
-            ctx["mileage_total_miles"] = None
-            ctx["mileage_deduction_total"] = None
+        entries = list(VehicleMiles.objects.filter(
+            business=business, vehicle__business=business, invoice=invoice,
+        ).select_related("vehicle", "job").order_by("date", "pk"))
+        ctx["mileage_entries"] = entries
+        ctx["mileage_total_miles"] = sum((e.total or Decimal("0") for e in entries), Decimal("0.0"))
+        trips = defaultdict(list)
+        for entry in entries:
+            if entry.mileage_type == VehicleMiles.MileageType.BUSINESS:
+                trips[(entry.date.year, entry.vehicle_id)].append((entry.date, entry.total))
 
         # ------------------------------------------------------------------
         # Related ledger transactions (income + expenses) linked by invoice_number
@@ -148,7 +151,7 @@ class InvoiceDetailView(LoginRequiredMixin, BusinessScopedMixin, DetailView):
                 try:
                     val = da() if callable(da) else da
                     if val is not None:
-                        return Decimal(val)
+                        return -abs(Decimal(val)) if t.is_refund else Decimal(val)
                 except Exception:
                     pass
                 return amt
@@ -168,8 +171,34 @@ class InvoiceDetailView(LoginRequiredMixin, BusinessScopedMixin, DetailView):
                     t.pill_gas = False
 
             tx_list = list(qs)
+
+        years = {t.date.year for t in tx_list} | {year for year, _ in trips}
+        annuals = {}
+        allowances = {}
+        for year in years:
+            for result in calculate_vehicle_tax(business=business, year=year):
+                annuals[year, result.vehicle_id] = result
+                for posting in result.postings:
+                    allowed = posting.allowable_amount
+                    if posting.classification == "interest" and result.interest_source not in ("ledger", "ledger_reconciled"):
+                        allowed = None
+                    allowances[posting.posting_id] = allowed
+        mileage_amounts = []
+        for key, dated_trips in trips.items():
+            annual = annuals.get(key)
+            if not annual or not annual.method:
+                mileage_amounts.append(None)
+            elif annual.method == VehicleYear.DeductionMethod.STANDARD_MILEAGE:
+                blocked = any(item.code in {"invalid_annual_mileage", "incompatible_smr_asset_section_179"}
+                              for item in annual.review)
+                mileage_amounts.append(None if blocked else mileage_total(
+                    trip_rates(dated_trips, annual.rate_periods, annual.mileage_rate)))
+        taxable_mileage_total = None if None in mileage_amounts else sum(mileage_amounts, Decimal("0.00"))
+        ctx["mileage_deduction_total"] = taxable_mileage_total
+
+        if tx_list:
             for t in tx_list:
-                amt = Decimal(getattr(t, "amount", None) or Decimal("0.00"))
+                amt = t.effective_amount
                 kind = _kind(t)
                 _mark_pills(t)
 
@@ -178,7 +207,11 @@ class InvoiceDetailView(LoginRequiredMixin, BusinessScopedMixin, DetailView):
                     taxable_income_total += amt
                 else:
                     expense_total += amt
-                    taxable_expense_total += _deductible_expense_amount(t, amt)
+                    allowed = allowances[t.pk] if t.pk in allowances else _deductible_expense_amount(t, amt)
+                    if allowed is None:
+                        taxable_expense_total = None
+                    elif taxable_expense_total is not None:
+                        taxable_expense_total += allowed
                     subcategory = getattr(t, "subcategory", None)
                     category = getattr(subcategory, "category", None) if subcategory else None
                     category_name = (getattr(category, "name", "") or "").strip()
@@ -196,20 +229,12 @@ class InvoiceDetailView(LoginRequiredMixin, BusinessScopedMixin, DetailView):
                     )
                     expense_groups[key] = expense_groups.get(key, Decimal("0.00")) + amt
 
-        # Mileage linked directly to this invoice is not a ledger transaction,
-        # but standard business mileage is deductible and should be included in
-        # the taxable expense view. Keep actual expenses based on linked ledger
-        # transactions only; add mileage only to the taxable totals.
-        taxable_mileage_total = ctx.get("mileage_deduction_total") or Decimal("0.00")
-        try:
-            taxable_mileage_total = Decimal(taxable_mileage_total)
-        except Exception:
-            taxable_mileage_total = Decimal("0.00")
-
-        taxable_expense_total += taxable_mileage_total
-
+        if taxable_mileage_total is None or taxable_expense_total is None:
+            taxable_expense_total = None
+        else:
+            taxable_expense_total += taxable_mileage_total
         net_income = income_total - expense_total
-        taxable_net_income = taxable_income_total - taxable_expense_total
+        taxable_net_income = None if taxable_expense_total is None else taxable_income_total - taxable_expense_total
         expense_breakdown = [
             {"label": key[2], "amount": amount}
             for key, amount in sorted(
@@ -249,61 +274,86 @@ def _get_item_formset(*, business):
     )
 
 
+@transaction.atomic
+def _save_new_invoice(form, formset, business):
+    invoice = form.save(commit=False)
+    invoice.business = business
+    invoice.status = Invoice.Status.DRAFT
+
+    entered = (form.cleaned_data.get("invoice_number") or "").strip()
+    if entered:
+        # The bound form validated this number against the submitted issue date.
+        invoice.invoice_number = entered
+        bump_counter_if_needed(
+            business=business,
+            issue_date=invoice.issue_date,
+            invoice_number=invoice.invoice_number,
+        )
+    else:
+        # Reserve next number on draft save
+        invoice.invoice_number = allocate_next_invoice_number(
+            business=business,
+            issue_date=invoice.issue_date,
+            job=invoice.job,
+        )
+
+    snapshot_bill_to(invoice=invoice)
+    invoice.save()
+
+    items = formset.save(commit=False)
+    for it in items:
+        it.business = business
+        it.invoice = invoice
+        it.save()
+    for it in formset.deleted_objects:
+        it.delete()
+    recalc_totals(invoice=invoice, save=True)
+    return invoice
+
+
 @login_required
+@transaction.atomic
 def invoice_create(request: HttpRequest) -> HttpResponse:
     business = request.business
+    origin = job_parameter(request, "from_job", current=True)
     invoice = Invoice(business=business)
+    if origin:
+        invoice.job = origin
+        invoice.contact_id = origin.client_id
+        invoice.location = origin.address or origin.city
+        invoice.memo = f"{origin.job_number} · {origin.label}"
+        if origin.client_id:
+            snapshot_bill_to(invoice=invoice)
 
     ItemFormSet = _get_item_formset(business=business)
 
     if request.method == "POST":
-        form = InvoiceForm(request.POST, instance=invoice, business=business)
+        form = InvoiceForm(request.POST, instance=invoice, business=business, origin=origin)
         formset = ItemFormSet(request.POST, instance=invoice, prefix="items", form_kwargs={"business": business})
 
+        bind_job(form, origin)
         if form.is_valid() and formset.is_valid():
-            invoice = form.save(commit=False)
-            invoice.business = business
-            invoice.status = Invoice.Status.DRAFT
-
-            entered = (form.cleaned_data.get("invoice_number") or "").strip()
-            if entered:
-                # Manual number already validated by InvoiceForm.clean_invoice_number()
-                invoice.invoice_number = entered
-                bump_counter_if_needed(
-                    business=business,
-                    issue_date=invoice.issue_date,
-                    invoice_number=invoice.invoice_number,
-                )
+            try:
+                invoice = _save_new_invoice(form, formset, business)
+            except (IntegrityError, ValidationError):
+                number = form.cleaned_data.get("invoice_number")
+                if not number or not Invoice.objects.filter(business=business, invoice_number=number).exists():
+                    raise
+                form.add_error("invoice_number", "Invoice number already exists for this business.")
             else:
-                # Reserve next number on draft save
-                invoice.invoice_number = allocate_next_invoice_number(
-                    business=business,
-                    issue_date=invoice.issue_date,
-                    job=invoice.job,
-                )
-
-            invoice.save()
-
-            items = formset.save(commit=False)
-            for it in items:
-                it.business = business
-                it.invoice = invoice
-                it.save()
-            for it in formset.deleted_objects:
-                it.delete()
-            recalc_totals(invoice=invoice, save=True)
-            messages.success(request, "Invoice created.")
-            return redirect("invoices:invoice_detail", pk=invoice.pk)
+                messages.success(request, "Invoice created.")
+                return redirect(job_url(origin)) if origin else redirect("invoices:invoice_detail", pk=invoice.pk)
 
         messages.error(request, "Please fix the errors below.")
     else:
-        form = InvoiceForm(instance=invoice, business=business)
+        form = InvoiceForm(instance=invoice, business=business, origin=origin)
+        bind_job(form, origin)
         formset = ItemFormSet(instance=invoice, prefix="items", form_kwargs={"business": business})
 
     return render(
         request,
         "invoices/invoice_form.html",
-        {"form": form, "formset": formset, "invoice": None},
+        {"form": form, "formset": formset, "invoice": None, "origin": origin, "billing": invoice},
     )
 
 
@@ -325,6 +375,7 @@ def invoice_update(request: HttpRequest, pk: int) -> HttpResponse:
         if form.is_valid() and formset.is_valid():
             invoice = form.save(commit=False)
             invoice.business = business
+            snapshot_bill_to(invoice=invoice)
 
             entered = (form.cleaned_data.get("invoice_number") or "").strip()
             if entered:

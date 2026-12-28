@@ -1,0 +1,11 @@
+{% extends "index.html" %}{% block title %}Dated mileage rates{% endblock %}
+{% block content %}<div class="container py-3"><h1 class="h4">Dated mileage rates</h1><p>{{ annual.vehicle }} · {{ annual.year }}</p>
+<p>Dates are inclusive. While a schedule is in use, trips in a gap have an unavailable deduction. With no periods, the saved annual rate applies.</p>
+{% if annual.is_locked %}<div class="alert alert-warning">The vehicle tax year is locked.</div>{% endif %}
+<form method="post">{% csrf_token %}{{ formset.management_form }}<input type="hidden" name="version" value="{{ version }}">
+{% for error in errors %}<p class="alert alert-danger">{{ error }}</p>{% endfor %}{{ formset.non_form_errors }}
+{% for row in formset %}<div class="row g-2 mb-2">{% for field in row %}<div class="col-6 col-md-3">{{ field.label_tag }} {{ field }}{{ field.errors }}</div>{% endfor %}{{ row.non_field_errors }}</div>{% endfor %}
+{% if annual.mileage_rate_periods %}<label><input type="checkbox" name="use_annual"> Use the saved annual rate if every period is removed</label>{% endif %}
+<div class="my-2"><label for="reason">Reason and rate source</label><input class="form-control" id="reason" name="reason" value="{{ reason }}" maxlength="300" required></div>
+{% if not annual.is_locked %}<button class="btn btn-primary">Save rate schedule</button>{% endif %} <a class="btn btn-outline-secondary" href="{{ back }}">Cancel</a>
+</form></div>{% endblock %}

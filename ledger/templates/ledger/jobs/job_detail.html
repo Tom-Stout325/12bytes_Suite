@@ -5,7 +5,7 @@
 {% block content %}
 <div class="container-fluid px-2 px-md-3 py-3">
 
-  <div class="d-flex justify-content-between align-items-center mb-3">
+  <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
     <div>
       <h1 class="h4 mb-0">{{ job.job_number }} • {{ job.label }}</h1>
       <div class="text-muted small">
@@ -14,17 +14,29 @@
         {% if job.city %} • {{ job.city }}{% endif %}
       </div>
     </div>
-    <div class="d-flex gap-2">
-      <a class="btn btn-outline-secondary" href="{% url 'ledger:job_list' %}">Back</a>
-      <a class="btn btn-primary" href="{% url 'ledger:job_update' job.pk %}">Edit</a>
+    <div class="d-flex gap-2 flex-wrap">
+      <a class="btn btn-outline-secondary" href="{% url 'ledger:job_list' %}{% if job.archived_at %}?archive=archived{% endif %}">Back</a>
+      {% if can_write %}{% if job.archived_at %}<a class="btn btn-outline-primary" href="{% url 'ledger:job_restore' job.pk %}"><i class="fa-solid fa-rotate-left"></i> Restore Job</a>
+      {% else %}<a class="btn btn-primary" href="{% url 'ledger:job_update' job.pk %}">Edit</a>
+      <a class="btn btn-outline-secondary" href="{% url 'ledger:job_archive' job.pk %}"><i class="fa-solid fa-box-archive"></i> Archive</a>{% endif %}
+      <a class="btn btn-outline-danger" href="{% url 'ledger:job_delete' job.pk %}"><i class="fa-solid fa-trash"></i> Delete</a>{% endif %}
     </div>
   </div>
-
+  {% if job.archived_at %}<div class="alert alert-secondary"><strong>This job is archived.</strong> All associated records have been preserved. Restore this job to return it to your current Jobs list. Archived {{ job.archived_at|date:"M j, Y" }}.</div>{% endif %}
+  <div class="d-flex gap-2 flex-wrap mb-3">
+    {% if can_write and not job.archived_at %}
+    <a class="btn btn-outline-primary" href="{% url 'ledger:transaction_create' %}?from_job={{ job.pk }}"><i class="fa-solid fa-receipt"></i> Add Transaction</a>
+    <a class="btn btn-outline-primary" href="{% url 'invoices:invoice_create' %}?from_job={{ job.pk }}"><i class="fa-solid fa-file-invoice"></i> Create Invoice</a>
+    <a class="btn btn-outline-primary" href="{% url 'vehicles:vehicle_miles_add' %}?from_job={{ job.pk }}"><i class="fa-solid fa-car"></i> Add Mileage</a>{% endif %}
+    <a class="btn btn-outline-secondary" href="{% url 'reports:job_profitability' job.pk %}"><i class="fa-solid fa-chart-line"></i> Profitability Report</a>
+    <a class="btn btn-outline-secondary" href="{% url 'reports:job_archive_zip' job.pk %}"><i class="fa-solid fa-file-zipper"></i> Download Job Archive</a>
+  </div>
   <div class="row g-3">
 
-    <div class="col-12 col-lg-7">
+    <div class="col-12 col-lg-5">
       <div class="card shadow-sm">
         <div class="card-body p-3 p-md-4">
+          <h2 class="h5">Job Information</h2>
           <div class="row g-3">
             <div class="col-12 col-md-6">
               <div class="text-muted small">Job Number</div>
@@ -70,35 +82,96 @@
             </div>
           </div>
 
-          <hr class="my-4">
+        </div>
+      </div>
+    </div>
+    <div class="col-12 col-lg-7"><div class="card shadow-sm"><div class="card-body">
+      <h2 class="h5">Linked Activity</h2>
+      {% include "reports/jobs/_metrics.html" %}
+      <div class="d-flex flex-wrap gap-3 border-top py-2">
+        <a href="{% url 'invoices:invoice_list' %}?job={{ job.pk }}">View all invoices ({{ figures.counts.invoices }})</a>
+        <a href="{% url 'ledger:transaction_list' %}?job={{ job.pk }}">View all transactions ({{ figures.counts.transactions }})</a>
+        <a href="{% url 'vehicles:vehicle_miles_list' %}?job={{ job.pk }}">View all mileage records ({{ figures.counts.mileage }})</a>
+      </div>
+      {% include "reports/jobs/_recent.html" %}
+    </div></div></div>
+  </div>
 
-          <div class="d-flex flex-wrap gap-2">
-            <a class="btn btn-outline-primary disabled" href="#" aria-disabled="true">Add transaction to this job (coming soon)</a>
-            <a class="btn btn-outline-primary disabled" href="#" aria-disabled="true">Create invoice for this job (coming soon)</a>
-            <a class="btn btn-outline-secondary disabled" href="#" aria-disabled="true">Job profitability report (coming soon)</a>
+  {% if job.is_drone_job %}
+    <div class="card shadow-sm mt-3">
+      <div class="card-body p-3 p-md-4">
+        <h2 class="h6 mb-3">Drone Operations</h2>
+        <div class="row g-3">
+          <div class="col-12 col-md-6">
+            <div class="text-muted small">Airspace Classification</div>
+            <div class="fw-semibold">
+              {% if job.airspace_classifications %}
+                {% for classification in job.airspace_classifications %}
+                  <span class="badge text-bg-primary me-1">Class {{ classification }}</span>
+                {% endfor %}
+              {% else %}
+                <span class="text-muted">None recorded</span>
+              {% endif %}
+            </div>
+            {% if "G" in job.airspace_classifications %}
+              <div class="text-muted small mt-1">Class G is also known as Uncontrolled.</div>
+            {% endif %}
           </div>
+          <div class="col-12 col-md-3">
+            <div class="text-muted small">Airspace Authorization</div>
+            <div class="fw-semibold">{{ job.airspace_authorization_status }}</div>
+          </div>
+          <div class="col-12 col-md-3">
+            <div class="text-muted small">Operational Waiver</div>
+            <div class="fw-semibold">{{ job.operational_waiver_status }}</div>
+          </div>
+          <div class="col-12">
+            <div class="text-muted small">Flight Crew</div>
+            {% if job.visual_observer_required %}
+              <div class="fw-semibold">Visual Observer Required{% if job.visual_observer_name %}: {{ job.visual_observer_name }}{% endif %}</div>
+            {% else %}
+              <div class="fw-semibold">Visual Observer Not Required</div>
+            {% endif %}
+          </div>
+        </div>
+      </div>
+    </div>
+  {% endif %}
 
+  <div class="row g-3 mt-0">
+    <div class="col-12 col-lg-6">
+      <div class="card shadow-sm h-100">
+        <div class="card-body p-3 p-md-4">
+          <h2 class="h6 mb-3">Special Requests</h2>
+          {% for request in job.special_requests.all %}
+            <div class="border rounded p-2 mb-2">{{ request.request|linebreaksbr }}</div>
+          {% empty %}
+            <div class="text-muted">No special requests recorded.</div>
+          {% endfor %}
         </div>
       </div>
     </div>
 
-    <div class="col-12 col-lg-5">
-      <div class="card shadow-sm">
+    <div class="col-12 col-lg-6">
+      <div class="card shadow-sm h-100">
         <div class="card-body p-3 p-md-4">
-          <div class="fw-semibold mb-2">Danger zone</div>
-          <div class="text-muted small mb-3">Deleting a job is only safe if nothing links to it.</div>
-          <a class="btn btn-outline-danger" href="{% url 'ledger:job_delete' job.pk %}">Delete job</a>
-        </div>
-      </div>
-
-      <div class="card shadow-sm mt-3">
-        <div class="card-body p-3 p-md-4">
-          <div class="fw-semibold mb-2">Linked activity</div>
-          <div class="text-muted small">Placeholder: show totals + recent linked transactions/invoices here.</div>
+          <h2 class="h6 mb-3">Documents</h2>
+          {% for document in job.documents.all %}
+            <div class="d-flex flex-column flex-sm-row justify-content-between align-items-sm-center gap-2 border rounded p-2 mb-2">
+              <div class="min-width-0">
+                <div class="fw-semibold text-break">{% if document.title %}{{ document.title }}{% else %}{{ document.original_filename }}{% endif %}</div>
+                <div class="text-muted small">{{ document.get_document_type_display }} · {{ document.original_filename }}</div>
+              </div>
+              <a class="btn btn-sm btn-outline-primary flex-shrink-0" href="{% url 'documents:job_document_download' job.pk document.pk %}">
+                <i class="fa-solid fa-download me-1"></i> Download
+              </a>
+            </div>
+          {% empty %}
+            <div class="text-muted">No documents attached.</div>
+          {% endfor %}
         </div>
       </div>
     </div>
-
   </div>
 
 </div>

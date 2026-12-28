@@ -1,0 +1,30 @@
+{% if request.GET.from_job %}
+<script>
+(() => {
+  const form = document.currentScript.closest("form");
+  form.addEventListener("submit", event => {
+    if (form.dataset.submitting) {
+      event.preventDefault();
+      return;
+    }
+    if (event.defaultPrevented) return;
+    form.dataset.submitting = "true";
+    for (const button of form.elements) {
+      if (button.type === "submit" && !button.disabled) {
+        button.dataset.jobSubmit = "true";
+        button.disabled = true;
+      }
+    }
+  });
+  window.addEventListener("pageshow", () => {
+    delete form.dataset.submitting;
+    for (const button of form.elements) {
+      if (button.dataset.jobSubmit) {
+        button.disabled = false;
+        delete button.dataset.jobSubmit;
+      }
+    }
+  });
+})();
+</script>
+{% endif %}

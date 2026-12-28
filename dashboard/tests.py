@@ -1,3 +1,4 @@
+import json
 from datetime import date, timedelta
 from decimal import Decimal
 from unittest import mock
@@ -86,6 +87,11 @@ class DashboardHomeTests(TestCase):
         self.client.force_login(self.user)
         with mock.patch("dashboard.views.timezone.localdate", return_value=self.today):
             return self.client.get(self.url)
+
+    def _get_moneypro(self):
+        self.client.force_login(self.user)
+        with mock.patch("dashboard.views.timezone.localdate", return_value=self.today):
+            return self.client.get(reverse("dashboard:moneypro_home"))
 
     def test_dashboard_requires_authentication(self):
         response = self.client.get(self.url)
@@ -182,3 +188,36 @@ class DashboardHomeTests(TestCase):
         self.assertContains(response, "Equipment")
         self.assertContains(response, "Active Business Equipment")
         self.assertContains(response, f'href="{reverse("moneypro_equipment:asset_list")}"')
+
+    def test_moneypro_breakdown_exposes_stable_keys_and_other_bucket(self):
+        subcategories = [
+            self._subcategory(
+                self.business,
+                f"Income Source {index}",
+                SubCategory.AccountType.INCOME,
+            )
+            for index in range(1, 8)
+        ]
+        for index, subcategory in enumerate(subcategories, start=1):
+            self._transaction(
+                self.business,
+                subcategory,
+                str(index * 100),
+                self.today,
+            )
+
+        response = self._get_moneypro()
+
+        self.assertEqual(response.status_code, 200)
+        labels = json.loads(response.context["income_breakdown_labels_json"])
+        keys = json.loads(response.context["income_breakdown_keys_json"])
+
+        self.assertEqual(labels[-1], "Other")
+        self.assertEqual(keys[-1], "other")
+        self.assertEqual(
+            keys[:6],
+            [f"subcategory:{subcategory.pk}" for subcategory in reversed(subcategories[1:])],
+        )
+        self.assertContains(response, "const incomeBDKeys0")
+        self.assertContains(response, 'const BREAKDOWN_OTHER_COLOR = "#94A3B8"')
+        self.assertContains(response, "breakdown-color-indicator")

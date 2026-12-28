@@ -28,7 +28,7 @@ class OpsPlan(BusinessOwnedModelMixin):
         (ARCHIVED, "Archived"),
     ]
 
-    job = models.ForeignKey("ledger.Job", on_delete=models.CASCADE, related_name="ops_plans")
+    job = models.ForeignKey("ledger.Job", on_delete=models.PROTECT, related_name="ops_plans")
     event_name = models.CharField("plan name", max_length=200, blank=True)
     plan_year = models.PositiveIntegerField(validators=[MinValueValidator(2000), MaxValueValidator(2100)])
     status = models.CharField(max_length=12, choices=STATUS_CHOICES, default=DRAFT)

@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 from django import forms
+from django.forms.models import BaseModelFormSet, modelformset_factory
 
-from .models import DroneIncidentReport, GeneralDocument, SOPDocument
+from .models import DroneIncidentReport, GeneralDocument, JobDocument, SOPDocument
 
 
 class DateInput(forms.DateInput):
@@ -78,3 +79,77 @@ class GeneralDocumentForm(forms.ModelForm):
             "description": forms.Textarea(attrs={"class": "form-control", "rows": 4}),
             "file": forms.ClearableFileInput(attrs={"class": "form-control"}),
         }
+
+
+class JobDocumentForm(forms.ModelForm):
+    class Meta:
+        model = JobDocument
+        fields = ["title", "document_type", "file"]
+        widgets = {
+            "title": forms.TextInput(
+                attrs={"class": "form-control", "placeholder": "Optional document title"}
+            ),
+            "document_type": forms.Select(attrs={"class": "form-select"}),
+            "file": forms.ClearableFileInput(
+                attrs={
+                    "class": "form-control",
+                    "accept": ".pdf,.png,.jpg,.jpeg,.webp,.gif,.txt,.csv,.doc,.docx,.xls,.xlsx",
+                }
+            ),
+        }
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["title"].required = False
+        self.fields["document_type"].required = False
+        self.fields["file"].required = False
+        if self.instance and self.instance.pk:
+            self.fields["file"].disabled = True
+
+    def clean(self):
+        cleaned = super().clean()
+        title = (cleaned.get("title") or "").strip()
+        uploaded_file = cleaned.get("file")
+        document_type = cleaned.get("document_type") or JobDocument.DocumentType.OTHER
+        cleaned["document_type"] = document_type
+
+        if not self.instance.pk and (title or uploaded_file) and not uploaded_file:
+            self.add_error("file", "Select a file for this document.")
+        return cleaned
+
+
+class JobDocumentFormSet(BaseModelFormSet):
+    def __init__(self, *args, job=None, business=None, **kwargs):
+        self.job = job
+        self.business = business
+        self.saved_uploads = []
+        super().__init__(*args, **kwargs)
+
+    def save_new(self, form, commit=True):
+        if not (form.cleaned_data.get("file") or (form.cleaned_data.get("title") or "").strip()):
+            return None
+        obj = form.save(commit=False)
+        obj.job = self.job
+        obj.business = self.business
+        if commit:
+            obj.save()
+            if obj.file:
+                self.saved_uploads.append((obj.file.storage, obj.file.name))
+        return obj
+
+    def save_existing(self, form, instance, commit=True):
+        obj = form.save(commit=False)
+        obj.job = self.job
+        obj.business = self.business
+        if commit:
+            obj.save()
+        return obj
+
+
+JobDocumentFormSet = modelformset_factory(
+    JobDocument,
+    form=JobDocumentForm,
+    formset=JobDocumentFormSet,
+    extra=1,
+    can_delete=True,
+)

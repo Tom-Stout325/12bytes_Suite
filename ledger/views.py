@@ -6,7 +6,7 @@ from django.contrib import messages
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError
 from django.db import transaction as db_transaction
-from django.db.models import Q
+from django.db.models import Prefetch, Q
 from django.db.models.deletion import ProtectedError
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect
@@ -20,13 +20,18 @@ from django.views.generic import (
         UpdateView,
     )
 
+from reports.job_financials import job_figures
+from .job_navigation import bind_job, job_parameter, job_url
+from django.utils import timezone
 from .forms import (
+        AIRSPACE_CHOICES,
         ContactForm, 
         SubCategoryForm, 
         TransactionForm, 
         RecurringExpenseForm,
         TeamForm,
-        JobForm
+        JobForm,
+        JobSpecialRequestFormSet,
     )
 
 
@@ -43,8 +48,11 @@ from .models import (
     Team,
     Category,
     Job,
+    JobSpecialRequest,
 )
 from .services import PurchaseAlreadySaved, completed_equipment_purchase, save_transaction_with_optional_asset
+from documents.forms import JobDocumentFormSet
+from documents.models import JobDocument
 
 
 class LedgerPostingWriteMixin:
@@ -59,6 +67,26 @@ class TransactionListView(LoginRequiredMixin, ListView):
     context_object_name = "transactions"
     paginate_by = 25
 
+    @staticmethod
+    def _normalize_year(value: str) -> str:
+        value = (value or "").strip()
+        if not value.isdigit():
+            return ""
+        year = int(value)
+        if not 1 <= year <= 9999:
+            return ""
+        return str(year)
+
+    def _filter_values(self) -> dict[str, str]:
+        return {
+            "q": (self.request.GET.get("q") or "").strip(),
+            "type": (self.request.GET.get("type") or "").strip(),
+            "category": (self.request.GET.get("category") or "").strip(),
+            "subcategory": (self.request.GET.get("subcategory") or "").strip(),
+            "year": self._normalize_year(self.request.GET.get("year") or ""),
+            "invoice_number": (self.request.GET.get("invoice_number") or "").strip(),
+        }
+
     def get_queryset(self):
         qs = (
             Transaction.objects.filter(business=self.request.business)
@@ -66,11 +94,15 @@ class TransactionListView(LoginRequiredMixin, ListView):
             .order_by("-date", "-id")
         )
 
-        q = (self.request.GET.get("q") or "").strip()
-        ttype = (self.request.GET.get("type") or "").strip()  # income|expense
-        cat = (self.request.GET.get("category") or "").strip()
-        subcat = (self.request.GET.get("subcategory") or "").strip()
+        filters = self._filter_values()
+        q = filters["q"]
+        ttype = filters["type"]  # income|expense
+        cat = filters["category"]
+        subcat = filters["subcategory"]
 
+        scope = job_parameter(self.request, "job")
+        if scope:
+            qs = qs.filter(job=scope)
         if q:
             qs = qs.filter(
                 Q(description__icontains=q)
@@ -83,6 +115,12 @@ class TransactionListView(LoginRequiredMixin, ListView):
 
         if ttype in ("income", "expense"):
             qs = qs.filter(trans_type=ttype)
+
+        if filters["year"]:
+            qs = qs.filter(date__year=int(filters["year"]))
+
+        if filters["invoice_number"]:
+            qs = qs.filter(invoice_number__icontains=filters["invoice_number"])
 
         if cat:
             try:
@@ -106,14 +144,16 @@ class TransactionListView(LoginRequiredMixin, ListView):
         ctx = super().get_context_data(**kwargs)
 
         # current filters
-        ctx["q"] = (self.request.GET.get("q") or "").strip()
-        ctx["type"] = (self.request.GET.get("type") or "").strip()
-        ctx["category"] = (self.request.GET.get("category") or "").strip()
-        ctx["subcategory"] = (self.request.GET.get("subcategory") or "").strip()
+        ctx.update(self._filter_values())
 
         # dropdown options
         ctx["categories"] = Category.objects.filter(business=self.request.business, is_active=True).order_by("name")
         ctx["subcategories"] = SubCategory.objects.filter(business=self.request.business, is_active=True).order_by("name")
+        ctx["years"] = [
+            value.year
+            for value in Transaction.objects.filter(business=self.request.business)
+            .dates("date", "year", order="DESC")
+        ]
 
         # for pagination links (preserve filters/search)
         params = self.request.GET.copy()
@@ -137,6 +177,9 @@ class TransactionCreateView(LoginRequiredMixin, LedgerPostingWriteMixin, CreateV
 
     def get_initial(self):
         initial = super().get_initial()
+        self.origin = job_parameter(self.request, "from_job", current=True)
+        if self.origin:
+            initial.update(job=self.origin.pk, contact=self.origin.client_id, date=timezone.localdate())
         asset_id = self.request.GET.get("asset")
         if asset_id is not None:
             try:
@@ -156,7 +199,17 @@ class TransactionCreateView(LoginRequiredMixin, LedgerPostingWriteMixin, CreateV
             ctx["cancel_url"] = reverse(
                 "moneypro_equipment:asset_detail", args=[self.preselected_asset.pk],
             )
+        if self.origin:
+            ctx["cancel_url"] = job_url(self.origin)
         return ctx
+
+    def get_form(self, form_class=None):
+        form = super().get_form(form_class)
+        bind_job(form, self.origin)
+        return form
+
+    def get_success_url(self):
+        return job_url(self.origin) if self.origin else super().get_success_url()
 
     def purchase_replay(self):
         if self.request.POST.get("equipment_mode") != "new":
@@ -179,6 +232,7 @@ class TransactionCreateView(LoginRequiredMixin, LedgerPostingWriteMixin, CreateV
         messages.info(self.request, "This purchase was already saved. Its original transaction is no longer available.")
         return redirect("ledger:transaction_list")
 
+    @db_transaction.atomic
     def post(self, request, *args, **kwargs):
         if request.POST.get("equipment_mode") == "new" or request.POST.get("asset"):
             require_equipment_role(request)
@@ -224,6 +278,9 @@ class TransactionUpdateView(LoginRequiredMixin, LedgerPostingWriteMixin, UpdateV
         return super().post(request, *args, **kwargs)
 
     def get_success_url(self):
+        origin = job_parameter(self.request, "report_job")
+        if origin:
+            return reverse("reports:job_profitability", args=[origin.pk])
         if self.request.GET.get("from_review") == "1":
             query = self.request.GET.copy()
             del query["from_review"]
@@ -244,6 +301,14 @@ class TransactionUpdateView(LoginRequiredMixin, LedgerPostingWriteMixin, UpdateV
         return kwargs
 
     def form_valid(self, form):
+        job_parameter(self.request, "report_job")
+        if {"transport_type", "vehicle", "asset", "date", "subcategory"}.intersection(form.changed_data):
+            from ledger.tax_locks import locked_posting_year
+
+            previous = self.get_queryset().get(pk=self.object.pk)
+            if any(locked_posting_year(self.request.business, tx) for tx in (previous, form.instance)):
+                form.add_error(None, "The vehicle tax year is locked.")
+                return self.form_invalid(form)
         if {"asset", "asset_transaction_purpose"}.intersection(form.changed_data):
             require_equipment_role(self.request)
         try:
@@ -670,6 +735,100 @@ class SubCategoryDeleteView(LoginRequiredMixin, LedgerPostingWriteMixin, DeleteV
 # <----------------------------------    J O B   V I E W S          ------------------------------>
 
 
+class JobPlanningFormsetsMixin:
+    special_request_prefix = "special_requests"
+    document_prefix = "documents"
+
+    def _job_formset_instance(self, form):
+        instance = getattr(self, "object", None) or form.instance
+        if not instance.business_id:
+            instance.business = self.request.business
+        return instance
+
+    def _job_formsets(self, form):
+        instance = self._job_formset_instance(form)
+        special_request_queryset = (
+            JobSpecialRequest.objects.filter(
+                business=self.request.business,
+                job=instance,
+            ).order_by("sort_order", "id")
+            if instance.pk
+            else JobSpecialRequest.objects.none()
+        )
+        special_request_formset = JobSpecialRequestFormSet(
+            self.request.POST or None,
+            instance=instance,
+            prefix=self.special_request_prefix,
+            queryset=special_request_queryset,
+        )
+        document_queryset = (
+            JobDocument.objects.filter(business=self.request.business, job=instance)
+            .order_by("uploaded_at", "id")
+            if instance.pk
+            else JobDocument.objects.none()
+        )
+        document_formset = JobDocumentFormSet(
+            self.request.POST or None,
+            self.request.FILES or None,
+            job=instance,
+            business=self.request.business,
+            queryset=document_queryset,
+            prefix=self.document_prefix,
+        )
+        return special_request_formset, document_formset
+
+    def post(self, request, *args, **kwargs):
+        if isinstance(self, UpdateView):
+            self.object = self.get_object()
+        else:
+            self.object = None
+
+        form = self.get_form()
+        special_request_formset, document_formset = self._job_formsets(form)
+        if form.is_valid() and special_request_formset.is_valid() and document_formset.is_valid():
+            return self._job_forms_valid(form, special_request_formset, document_formset)
+        return self.render_to_response(
+            self.get_context_data(
+                form=form,
+                special_request_formset=special_request_formset,
+                document_formset=document_formset,
+            )
+        )
+
+    def _job_forms_valid(self, form, special_request_formset, document_formset):
+        saved_uploads = document_formset.saved_uploads
+        try:
+            with db_transaction.atomic():
+                self.object = form.save(commit=False)
+                self.object.business = self.request.business
+                self.object.save()
+
+                special_request_formset.instance = self.object
+                special_request_formset.save()
+
+                document_formset.job = self.object
+                document_formset.business = self.request.business
+                document_formset.save()
+        except Exception:
+            for storage, name in saved_uploads:
+                try:
+                    storage.delete(name)
+                except Exception:
+                    pass
+            raise
+        return redirect(self.get_success_url())
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        form = context["form"]
+        if "special_request_formset" not in context or "document_formset" not in context:
+            special_request_formset, document_formset = self._job_formsets(form)
+            context["special_request_formset"] = special_request_formset
+            context["document_formset"] = document_formset
+        context["airspace_choices"] = AIRSPACE_CHOICES
+        return context
+
+
 class JobListView(LoginRequiredMixin, ListView):
     model = Job
     template_name = "ledger/jobs/job_list.html"
@@ -677,10 +836,21 @@ class JobListView(LoginRequiredMixin, ListView):
     paginate_by = 25
 
     def get_queryset(self):
-        qs = Job.objects.filter(business=self.request.business).order_by(
+        qs = Job.objects.filter(business=self.request.business).select_related("client").order_by(
             "-is_active", "-job_year", "-job_seq", "label"
         )
         q = (self.request.GET.get("q") or "").strip()
+        state = self.request.GET.get("archive", "current")
+        if state != "all":
+            qs = qs.filter(archived_at__isnull=state != "archived")
+        year = self.request.GET.get("year", "")
+        client = self.request.GET.get("client", "")
+        if year.isascii() and year.isdigit() and len(year) == 4:
+            qs = qs.filter(job_year=int(year))
+        if client.isascii() and client.isdigit() and len(client) <= 18:
+            qs = qs.filter(client_id=int(client))
+        if self.request.GET.get("sort") == "name":
+            qs = qs.order_by("label", "pk")
         jtype = (self.request.GET.get("job_type") or "").strip()
         active = (self.request.GET.get("active") or "").strip()
 
@@ -708,6 +878,8 @@ class JobListView(LoginRequiredMixin, ListView):
         ctx["job_type"] = (self.request.GET.get("job_type") or "").strip()
         ctx["active"] = (self.request.GET.get("active") or "").strip()
         ctx["job_type_choices"] = Job.JobType.choices
+        ctx["clients"] = Contact.objects.filter(business=self.request.business, is_customer=True).order_by("display_name")
+        ctx["years"] = Job.objects.filter(business=self.request.business).order_by("-job_year").values_list("job_year", flat=True).distinct()
 
         params = self.request.GET.copy()
         params.pop("page", None)
@@ -721,10 +893,24 @@ class JobDetailView(LoginRequiredMixin, DetailView):
     context_object_name = "job"
 
     def get_queryset(self):
-        return Job.objects.filter(business=self.request.business).select_related("client")
+        return (
+            Job.objects.filter(business=self.request.business)
+            .select_related("client")
+            .prefetch_related(
+                Prefetch("special_requests", queryset=JobSpecialRequest.objects.filter(business=self.request.business)),
+                Prefetch("documents", queryset=JobDocument.objects.filter(business=self.request.business)),
+            )
+        )
 
 
-class JobCreateView(LoginRequiredMixin, CreateView):
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["figures"] = job_figures(self.object)
+        context["can_write"] = equipment_role(self.request) in EDIT_ROLES
+        return context
+
+
+class JobCreateView(JobPlanningFormsetsMixin, LedgerPostingWriteMixin, LoginRequiredMixin, CreateView):
     model = Job
     form_class = JobForm
     template_name = "ledger/jobs/job_form.html"
@@ -742,13 +928,18 @@ class JobCreateView(LoginRequiredMixin, CreateView):
         return super().form_valid(form)
 
 
-class JobUpdateView(LoginRequiredMixin, UpdateView):
+class JobUpdateView(JobPlanningFormsetsMixin, LedgerPostingWriteMixin, LoginRequiredMixin, UpdateView):
     model = Job
     form_class = JobForm
     template_name = "ledger/jobs/job_form.html"
 
+    @db_transaction.atomic
+    def post(self, request, *args, **kwargs):
+        return super().post(request, *args, **kwargs)
+
     def get_queryset(self):
-        return Job.objects.filter(business=self.request.business)
+        jobs = Job.objects.filter(business=self.request.business, archived_at__isnull=True)
+        return jobs.select_for_update() if self.request.method == "POST" else jobs
 
     def get_success_url(self):
         return reverse_lazy("ledger:job_detail", kwargs={"pk": self.object.pk})
@@ -762,14 +953,6 @@ class JobUpdateView(LoginRequiredMixin, UpdateView):
         form.instance.business = self.request.business
         return super().form_valid(form)
 
-
-class JobDeleteView(LoginRequiredMixin, DeleteView):
-    model = Job
-    template_name = "ledger/jobs/job_confirm_delete.html"
-    success_url = reverse_lazy("ledger:job_list")
-
-    def get_queryset(self):
-        return Job.objects.filter(business=self.request.business)
 
 # <----------------------------------    T E A M   V I E W S          ------------------------------>
 

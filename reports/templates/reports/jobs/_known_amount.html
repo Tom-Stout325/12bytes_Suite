@@ -1,0 +1,1 @@
+{% load formatting %}{% if complete %}{{ value|money }}{% elif value %}{{ value|money }} · incomplete{% else %}Unavailable · incomplete{% endif %}

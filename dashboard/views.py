@@ -118,15 +118,18 @@ def _dashboard_payload(*, business, start_date: date, end_date: date) -> dict:
 
     
     # Breakdown (top subcategories + Other) for the selected period
-    def _breakdown(trans_type: str, top_n: int = 6) -> tuple[list[str], list[float]]:
+    def _breakdown(
+        trans_type: str, top_n: int = 6
+    ) -> tuple[list[str], list[float], list[str]]:
         qs = (
             base_qs.filter(book_side=trans_type)
-            .values("subcategory__name")
+            .values("subcategory_id", "subcategory__name")
             .annotate(total=Sum(signed_amount))
             .order_by("-total")
         )
         labels_b: list[str] = []
         values_b: list[float] = []
+        keys_b: list[str] = []
         other_total = 0.0
 
         for i, row in enumerate(qs):
@@ -135,17 +138,27 @@ def _dashboard_payload(*, business, start_date: date, end_date: date) -> dict:
             if i < top_n:
                 labels_b.append(name)
                 values_b.append(val)
+                keys_b.append(
+                    f"subcategory:{row['subcategory_id']}"
+                    if row.get("subcategory_id") is not None
+                    else "uncategorized"
+                )
             else:
                 other_total += val
 
         if other_total > 0:
             labels_b.append("Other")
             values_b.append(other_total)
+            keys_b.append("other")
 
-        return labels_b, values_b
+        return labels_b, values_b, keys_b
 
-    income_breakdown_labels, income_breakdown_values = _breakdown(Transaction.TransactionType.INCOME)
-    expense_breakdown_labels, expense_breakdown_values = _breakdown(Transaction.TransactionType.EXPENSE)
+    income_breakdown_labels, income_breakdown_values, income_breakdown_keys = _breakdown(
+        Transaction.TransactionType.INCOME
+    )
+    expense_breakdown_labels, expense_breakdown_values, expense_breakdown_keys = _breakdown(
+        Transaction.TransactionType.EXPENSE
+    )
 
     return {
         "income_total": float(income_total),
@@ -156,8 +169,10 @@ def _dashboard_payload(*, business, start_date: date, end_date: date) -> dict:
         "expenses": expense_series,
         "income_breakdown_labels": income_breakdown_labels,
         "income_breakdown_values": income_breakdown_values,
+        "income_breakdown_keys": income_breakdown_keys,
         "expense_breakdown_labels": expense_breakdown_labels,
         "expense_breakdown_values": expense_breakdown_values,
+        "expense_breakdown_keys": expense_breakdown_keys,
     }
 
 
@@ -234,8 +249,10 @@ def moneypro_home(request):
         "chart_expense_json": json.dumps(payload["expenses"]),
         "income_breakdown_labels_json": json.dumps(payload.get("income_breakdown_labels", [])),
         "income_breakdown_values_json": json.dumps(payload.get("income_breakdown_values", [])),
+        "income_breakdown_keys_json": json.dumps(payload.get("income_breakdown_keys", [])),
         "expense_breakdown_labels_json": json.dumps(payload.get("expense_breakdown_labels", [])),
         "expense_breakdown_values_json": json.dumps(payload.get("expense_breakdown_values", [])),
+        "expense_breakdown_keys_json": json.dumps(payload.get("expense_breakdown_keys", [])),
         "recent_transactions": recent_transactions,
         "recent_invoices": recent_invoices,
     }

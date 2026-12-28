@@ -245,8 +245,23 @@ class Job(BusinessOwnedModelMixin):
     address = models.CharField(max_length=255, blank=True)
     notes = models.TextField(blank=True)
     is_active = models.BooleanField(default=True)
+    archived_at = models.DateTimeField(null=True, blank=True, db_index=True, editable=False)
+    archived_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True,
+                                   on_delete=models.SET_NULL, related_name="+", editable=False)
+    is_drone_job = models.BooleanField(default=False)
+    airspace_classifications = models.JSONField(default=list, blank=True)
+    airspace_authorization_required = models.BooleanField(default=False)
+    airspace_authorization_applied_for = models.BooleanField(default=False)
+    airspace_authorization_approved = models.BooleanField(default=False)
+    operational_waiver_required = models.BooleanField(default=False)
+    operational_waiver_applied_for = models.BooleanField(default=False)
+    operational_waiver_approved = models.BooleanField(default=False)
+    visual_observer_required = models.BooleanField(default=False)
+    visual_observer_name = models.CharField(max_length=255, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+
+    AIRSPACE_CLASSIFICATIONS = frozenset({"A", "B", "C", "D", "E", "G"})
 
     class Meta:
         ordering = ["-is_active", "-job_year", "-job_seq", "label"]
@@ -272,6 +287,70 @@ class Job(BusinessOwnedModelMixin):
                 self.job_year = int(self.job_year)
             except (TypeError, ValueError):
                 raise ValidationError({"job_year": "Year must be a valid number."})
+
+        classifications = self.airspace_classifications or []
+        if not isinstance(classifications, list):
+            raise ValidationError({"airspace_classifications": "Select one or more valid airspace classifications."})
+
+        normalized_classifications = []
+        invalid_classifications = []
+        for value in classifications:
+            normalized = str(value).strip().upper()
+            if normalized == "UNCONTROLLED":
+                normalized = "G"
+            if normalized not in self.AIRSPACE_CLASSIFICATIONS:
+                invalid_classifications.append(value)
+            elif normalized not in normalized_classifications:
+                normalized_classifications.append(normalized)
+
+        if invalid_classifications:
+            raise ValidationError({"airspace_classifications": "Select only valid airspace classifications."})
+        self.airspace_classifications = normalized_classifications
+
+        self._clean_tracking_fields(
+            required_field="airspace_authorization_required",
+            applied_field="airspace_authorization_applied_for",
+            approved_field="airspace_authorization_approved",
+            label="airspace authorization",
+        )
+        self._clean_tracking_fields(
+            required_field="operational_waiver_required",
+            applied_field="operational_waiver_applied_for",
+            approved_field="operational_waiver_approved",
+            label="operational waiver",
+        )
+
+    def _clean_tracking_fields(self, *, required_field, applied_field, approved_field, label):
+        required = getattr(self, required_field)
+        applied = getattr(self, applied_field)
+        approved = getattr(self, approved_field)
+        errors = {}
+
+        if approved and not applied:
+            errors[approved_field] = f"{label.title()} cannot be approved before it is applied for."
+        if not required and (applied or approved):
+            errors[required_field] = (
+                f"Uncheck the active {label} statuses before marking it not required; "
+                "existing information is preserved."
+            )
+        if errors:
+            raise ValidationError(errors)
+
+    @property
+    def airspace_authorization_status(self):
+        if not self.is_drone_job or not self.airspace_authorization_required:
+            return "Not required"
+        if not self.airspace_authorization_applied_for:
+            return "Not submitted"
+        return "Approved" if self.airspace_authorization_approved else "Pending approval"
+
+    @property
+    def operational_waiver_status(self):
+        if not self.is_drone_job or not self.operational_waiver_required:
+            return "Not required"
+        if not self.operational_waiver_applied_for:
+            return "Not submitted"
+        return "Approved" if self.operational_waiver_approved else "Pending approval"
 
     @staticmethod
     def is_general_job_value(*, job_number: str = "", label: str = "", job_type: str = "") -> bool:
@@ -381,6 +460,34 @@ class Job(BusinessOwnedModelMixin):
 
         self.full_clean()
         return super().save(*args, **kwargs)
+
+
+class JobSpecialRequest(BusinessOwnedModelMixin):
+    job = models.ForeignKey(Job, on_delete=models.CASCADE, related_name="special_requests")
+    request = models.TextField()
+    sort_order = models.PositiveIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["sort_order", "id"]
+        indexes = [
+            models.Index(fields=["business", "job", "sort_order"], name="job_request_business_order"),
+        ]
+
+    def clean(self):
+        super().clean()
+        if self.job_id and self.business_id and self.job.business_id != self.business_id:
+            raise ValidationError({"job": "Job special request does not belong to this business."})
+
+    def save(self, *args, **kwargs):
+        if self.job_id and not self.business_id:
+            self.business_id = self.job.business_id
+        self.full_clean()
+        return super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.job} — {self.request[:50]}"
 
 
 
@@ -569,7 +676,7 @@ class Transaction(BusinessOwnedModelMixin):
             if self.vehicle_id and not sc.requires_vehicle:
                 raise ValidationError({"vehicle": "Remove vehicle; it is not needed for this subcategory."})
 
-        if sc.requires_vehicle and not self.vehicle_id:
+        if sc.requires_vehicle and not sc.requires_transport and not self.vehicle_id:
             raise ValidationError({"vehicle": "Select a vehicle for this subcategory."})
 
     def save(self, *args, **kwargs):
@@ -968,7 +1075,7 @@ class RecurringExpense(BusinessOwnedModelMixin):
             if self.vehicle_id and not sc.requires_vehicle:
                 raise ValidationError({"vehicle": "Remove vehicle; it is not needed for this subcategory."})
 
-        if sc.requires_vehicle and not self.vehicle_id:
+        if sc.requires_vehicle and not sc.requires_transport and not self.vehicle_id:
             raise ValidationError({"vehicle": "Select a vehicle for this subcategory."})
 
     def save(self, *args, **kwargs):
@@ -1112,6 +1219,7 @@ class VehicleTaxClassification(BusinessOwnedModelMixin):
     posting_context = models.JSONField(default=dict, editable=False)
     classification = models.CharField(max_length=20, choices=VehicleTaxClass.choices, blank=True, default="")
     allocation = models.CharField(max_length=12, choices=VehicleTaxAllocation.choices, blank=True, default="")
+    business_percent = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True)
     effective_from = models.DateField(default=timezone.localdate, editable=False)
     created_at = models.DateTimeField(auto_now_add=True)
     actor = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, editable=False)
@@ -1150,6 +1258,11 @@ class VehicleTaxClassification(BusinessOwnedModelMixin):
 
     def clean(self):
         super().clean()
+        if self.allocation == VehicleTaxAllocation.PERCENT:
+            if self.business_percent is None or not 0 <= self.business_percent <= 100:
+                raise ValidationError({"business_percent": "Enter the documented business percentage from 0 to 100."})
+        elif self.business_percent is not None:
+            raise ValidationError({"business_percent": "Use a percentage only with percentage allocation."})
         for field in ("subcategory", "posting", "original_posting"):
             if getattr(self, f"{field}_id") and getattr(self, field).business_id != self.business_id:
                 raise ValidationError({field: "Select a record for this business."})

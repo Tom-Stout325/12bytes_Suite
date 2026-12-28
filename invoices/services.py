@@ -153,7 +153,7 @@ def ensure_number(*, invoice: Invoice) -> None:
     invoice.save(update_fields=["invoice_number"])
 
 
-def render_invoice_pdf_bytes(*, invoice: Invoice, base_url: str | None = None) -> bytes:
+def render_invoice_pdf_bytes(*, invoice: Invoice, base_url: str | None = None, persist_totals: bool = True) -> bytes:
     """Render an invoice PDF from HTML using WeasyPrint.
 
     `base_url` is critical so WeasyPrint can resolve relative URLs for static/media.
@@ -163,7 +163,7 @@ def render_invoice_pdf_bytes(*, invoice: Invoice, base_url: str | None = None) -
     company = getattr(invoice.business, "company_profile", None)
 
     # Ensure totals are current for rendering (Option A)
-    recalc_totals(invoice=invoice, save=True)
+    recalc_totals(invoice=invoice, save=persist_totals)
 
     html = render_to_string(
         "invoices/pdf/invoice_final.html",

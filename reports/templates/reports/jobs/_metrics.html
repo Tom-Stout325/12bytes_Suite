@@ -1,0 +1,13 @@
+{% load formatting humanize %}<dl class="row mb-2 report-metrics">
+  <div class="col-6 col-md-4 mb-2"><dt class="text-muted small">Total invoiced</dt><dd class="fw-semibold mb-0">{{ figures.invoiced|money }}</dd></div>
+  <div class="col-6 col-md-4 mb-2"><dt class="text-muted small">Outstanding invoice balance</dt><dd class="fw-semibold mb-0">{{ figures.outstanding|money }}</dd></div>
+  <div class="col-6 col-md-4 mb-2"><dt class="text-muted small">Actual income received</dt><dd class="fw-semibold mb-0">{{ figures.income|money }}</dd></div>
+  <div class="col-6 col-md-4 mb-2"><dt class="text-muted small">Actual expenses</dt><dd class="fw-semibold mb-0">{{ figures.expenses|money }}</dd></div>
+  <div class="col-6 col-md-4 mb-2"><dt class="text-muted small">Net cash profit</dt><dd class="fw-semibold mb-0 {% if figures.profit < 0 %}text-danger{% elif figures.profit > 0 %}text-success{% endif %}">{{ figures.profit|money }}</dd></div>
+  <div class="col-6 col-md-4 mb-2"><dt class="text-muted small">Total business mileage</dt><dd class="fw-semibold mb-0">{{ figures.miles|floatformat:1|intcomma }} mi</dd></div>
+  {% if financial_report %}
+  <div class="col-6 col-md-4 mb-2"><dt class="text-muted small">Actual Profit Margin</dt><dd>{% if figures.margin != None %}{{ figures.margin|floatformat:2 }}%{% else %}Unavailable · no income received{% endif %}</dd></div>
+  <div class="col-6 col-md-4 mb-2"><dt class="text-muted small">Total Deductible Expenses</dt><dd>{% include "reports/jobs/_known_amount.html" with value=figures.deductible complete=figures.expenses_complete only %}</dd></div>
+  <div class="col-6 col-md-4 mb-2"><dt class="text-muted small">Taxable Income Margin</dt><dd>{% if figures.taxable_margin != None %}{{ figures.taxable_margin|floatformat:2 }}%{% else %}Unavailable{% endif %}</dd></div>
+  {% endif %}
+</dl>

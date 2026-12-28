@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import uuid
+
 from django import forms
+from django.core import signing
 from django.utils import timezone
 
 from invoices.models import Invoice
@@ -237,6 +240,23 @@ class VehicleYearForm(forms.ModelForm):
 
 
 class VehicleMilesForm(forms.ModelForm):
+    def bind_job_submission(self, request, job):
+        # Existing forms opened before the upgrade can still submit without a nonce.
+        salt = f"vehicles.job-mileage.{job.business_id}.{job.pk}.{request.user.pk}"
+        self.fields["submission"] = forms.CharField(widget=forms.HiddenInput, required=False)
+        if not self.is_bound:
+            self.initial["submission"] = signing.dumps(str(uuid.uuid4()), salt=salt)
+        self.submission_salt = salt
+
+    def clean_submission(self):
+        value = self.cleaned_data.get("submission")
+        if value:
+            try:
+                return uuid.UUID(signing.loads(value, salt=self.submission_salt))
+            except (signing.BadSignature, ValueError):
+                raise forms.ValidationError("Reopen the mileage form to start a new submission.")
+        return None
+
     class Meta:
         model = VehicleMiles
         fields = ["date", "vehicle", "mileage_type", "begin", "end", "job", "invoice", "notes"]
@@ -257,6 +277,7 @@ class VehicleMilesForm(forms.ModelForm):
         super().__init__(*args, **kwargs)
 
         if business:
+            self.instance.business = business
             vehicle_qs = Vehicle.objects.filter(business=business).order_by("sort_order", "label")
             if not (self.instance and self.instance.pk):
                 vehicle_qs = vehicle_qs.filter(is_active=True)

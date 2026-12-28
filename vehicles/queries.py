@@ -9,6 +9,7 @@ from ledger.models import Transaction
 from ledger.reporting_treatment import SIGNED
 from vehicles.models import VehicleYear
 from vehicles.tax_calculation import calculate_vehicle_tax
+from vehicles.tax_status import configuration_reason, status_text
 
 ZERO = Decimal("0.0")
 ONE_TENTH = Decimal("0.1")
@@ -44,6 +45,8 @@ class MileageYearSummary:
     warnings: list[str]
     tax_provisional: bool
     eligible_actual_expenses: Decimal
+    deduction_status: str
+    mileage_rate_periods: list
 
 
 def _q(value, quantum):
@@ -85,8 +88,12 @@ def _summary(vy, tax, recorded_expenses):
     warnings = list(dict.fromkeys(REASON_LABELS.get(item.code, item.code) for item in tax.review))
     if tax.allocation_source == "provisional_odometer":
         warnings.append("Current-year business use is based on a provisional odometer reading.")
+    for period, _, rate, amount in tax.rate_rows:
+        if period and rate is None:
+            warnings.append(f"No mileage rate covers {period}. Review the annual rate schedule.")
 
     return MileageYearSummary(
+        deduction_status=status_text(configuration_reason(tax) or next((r.code for r in tax.review), ""))[0] if tax.review else "",
         year=vy.year,
         vehicle_id=vy.vehicle_id,
         vehicle_year_id=vy.id,
@@ -101,7 +108,8 @@ def _summary(vy, tax, recorded_expenses):
         business_miles=_q(tax.business_miles, ONE_TENTH) or ZERO,
         other_miles=_q(max(tax.total_miles - tax.business_miles, ZERO), ONE_TENTH) if tax.total_miles is not None else None,
         business_use_pct=_q(tax.business_use_ratio * 100, ONE_HUNDREDTH) if tax.business_use_ratio is not None else None,
-        standard_mileage_rate=_q(vy.standard_mileage_rate, Decimal("0.001")),
+        standard_mileage_rate=tax.mileage_rate,
+        mileage_rate_periods=tax.rate_rows if tax.rate_periods else [],
         standard_mileage_deduction=_q(tax.mileage_deduction, ONE_HUNDREDTH),
         annual_interest_paid=_q(vy.annual_interest_paid, ONE_HUNDREDTH),
         generated_interest_paid=tax.scheduled_interest,

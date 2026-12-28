@@ -1,0 +1,14 @@
+{% extends "index.html" %}{% load formatting %}
+{% block title %}Preview transportation changes{% endblock %}
+{% block content %}<div class="container py-3"><h1 class="h4">Preview transportation changes</h1>
+<p>Selected {{ rows|length }} · {{ selected_total|money }} actual expenses. Eligible {{ eligible }} · {{ eligible_total|money }}.</p>
+<p><strong>Reason</strong> {{ reason }}</p>
+{% for row in rows %}<article class="card card-body mb-2"><h2 class="h6">{{ row.tx.date }} · {{ row.tx.description }} · {{ row.tx.effective_amount|money }}</h2>
+<p class="mb-1">Current · {{ row.tx.get_transport_type_display|default:"Unspecified" }} · {{ row.tx.vehicle|default:"No tracked vehicle" }} · {{ row.class_label }} · {{ row.allocation_label }}{% if row.percent != None %} · {{ row.percent }}%{% endif %}{% if row.covered %} · Covered by standard mileage{% endif %}</p>
+{% if row.excluded %}<p class="mb-0">Excluded · {{ row.excluded }}</p>{% else %}
+<p class="mb-1">Proposed · {% if assigning %}Business vehicle{% else %}{{ row.tx.get_transport_type_display|default:"Unspecified" }}{% endif %} · {{ row.new_vehicle|default:"No tracked vehicle" }} · {{ row.new_class }} · {{ row.new_allocation }}{% if percent != None %} · {{ percent }}%{% endif %}</p>
+<p class="mb-0">Separate posting deduction · {% if row.allowed != None %}{{ row.allowed|money }}{% else %}Unresolved{% endif %} → {% if row.new_allowed != None %}{{ row.new_allowed|money }}{% else %}Unresolved{% endif %}
+{% if row.new_covered %} · Covered by standard mileage{% endif %}</p>{% if row.new_issues %}<p>Needs review · {{ row.new_issues|join:", " }}</p>{% endif %}{% endif %}</article>{% endfor %}
+<form method="post">{% csrf_token %}<input type="hidden" name="ticket" value="{{ ticket }}">
+{% if eligible %}<button class="btn btn-primary" name="step" value="apply">Confirm selected changes</button>{% endif %}
+<a class="btn btn-outline-secondary" href="{% url 'ledger:transport_history' %}">Cancel</a></form></div>{% endblock %}

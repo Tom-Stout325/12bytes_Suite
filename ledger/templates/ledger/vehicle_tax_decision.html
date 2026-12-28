@@ -21,7 +21,8 @@
       {% endfor %}
       <div class="col-12 d-grid d-sm-flex gap-2">
         <button class="btn btn-brand">Record classification</button>
-        {% if is_posting %}
+        {% if report_job %}<a class="btn btn-outline-secondary" href="{% url 'reports:job_profitability' report_job.pk %}">Back to report</a>
+        {% elif is_posting %}
           <a class="btn btn-outline-secondary" href="{% url 'ledger:transaction_detail' target.pk %}">Back to transaction</a>
         {% else %}
           <a class="btn btn-outline-secondary" href="{% url 'ledger:subcategory_update' target.pk %}">Back to subcategory</a>
@@ -35,7 +36,7 @@
       <ul class="list-group list-group-flush">
         {% for decision in history %}
           <li class="list-group-item px-0">
-            <div>{{ decision.get_classification_display }} · {{ decision.get_allocation_display }}</div>
+            <div>{{ decision.get_classification_display }} · {{ decision.get_allocation_display }}{% if decision.business_percent != None %} · {{ decision.business_percent }}%{% endif %}</div>
             <div class="small text-muted">{{ decision.created_at }}{% if decision.actor %} · {{ decision.actor }}{% endif %}</div>
             <div class="text-break">{{ decision.reason }}</div>
           </li>

@@ -11,7 +11,7 @@
         <h1 class="vehicle-title mb-1">{% if object %}Edit annual record{% else %}Create annual record{% endif %}</h1>
         <div class="vehicle-subtitle">This drives business use %, other miles, deduction math, and optional vehicle-loan interest tracking.</div>
       </div>
-      <a class="btn btn-outline-secondary" href="{% url 'vehicles:vehicle_year_list' %}?year={{ year }}">Back</a>
+      <a class="btn btn-outline-secondary" href="{% if report_return %}{{ report_return }}{% else %}{% url 'vehicles:vehicle_year_list' %}?year={{ year }}{% endif %}">Back</a>
     </div>
 
     <form method="post" novalidate>
@@ -58,6 +58,8 @@
           {% for error in form.odometer_end.errors %}<div class="invalid-feedback d-block">{{ error }}</div>{% endfor %}
         </div>
         <div class="col-12 col-md-4">
+          {% if object and can_edit_rates %}<p><a href="{% url 'vehicles:mileage_rates' object.pk %}{% if request.GET.report_job %}?report_job={{ request.GET.report_job|urlencode }}{% endif %}">Manage dated mileage rates</a></p>{% endif %}
+          {% if object.mileage_rate_periods %}<p>Dated rates apply to this year. The annual rate is retained.</p>{% endif %}
           {{ form.standard_mileage_rate.label_tag }}
           {{ form.standard_mileage_rate }}
           <div class="form-text">Used for standard mileage calculations.</div>
@@ -142,7 +144,7 @@
         </div>
 
         <div class="col-12 d-flex justify-content-end gap-2">
-          <a class="btn btn-outline-secondary" href="{% url 'vehicles:vehicle_year_list' %}?year={{ year }}">Cancel</a>
+          <a class="btn btn-outline-secondary" href="{% if report_return %}{{ report_return }}{% else %}{% url 'vehicles:vehicle_year_list' %}?year={{ year }}{% endif %}">Cancel</a>
           <button class="btn btn-primary">Save annual record</button>
         </div>
       </div>

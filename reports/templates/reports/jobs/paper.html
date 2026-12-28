@@ -1,0 +1,13 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>{{ title }} · {{ job.job_number }}</title>
+<style>@page{size:Letter;margin:.65in;@bottom-right{content:counter(page);color:#576676;font-size:9pt}}body{font:11pt/1.4 sans-serif;color:#25333f;max-width:8in;margin:auto}h1{font-size:21pt}h2{font-size:15pt;border-bottom:1px solid #aab7c2;margin-top:1.3em}h2,h3,dt{break-after:avoid}dd{margin:0 0 .4em}dt,th{font-weight:bold}table{border-collapse:collapse;width:100%}td,th{text-align:left;padding:4pt;border-bottom:1px solid #ddd}tr{break-inside:avoid}p,dd,td{overflow-wrap:anywhere}{% include "reports/jobs/_style.html" %} .job-report-header {display:flex}.job-report-header > div {width:50%}.job-report-header > :last-child {text-align:right}.report-metrics {display:flex;flex-wrap:wrap}.report-metrics > div {width:33%;margin-bottom:5pt}.report-metrics dt {font-size:9pt}</style>
+</head><body class="job-report">
+{% if section == "financial" %}{% include "reports/jobs/_financial.html" %}
+{% else %}{% include "reports/jobs/_header.html" %}
+{% if section == "summary" %}<p>{{ job.get_job_type_display }}</p><p>{{ job.notes|linebreaksbr }}</p>
+{% elif section == "operations" %}<dl>
+<dt>Airspace classifications</dt><dd>{{ job.airspace_classifications|join:", "|default:"None recorded" }}</dd>
+<dt>Airspace authorization</dt><dd>{{ job.airspace_authorization_status }}</dd>
+<dt>Operational waiver</dt><dd>{{ job.operational_waiver_status }}</dd>
+<dt>Visual observer</dt><dd>{% if job.visual_observer_required %}Required · {{ job.visual_observer_name|default:"Unassigned" }}{% else %}Not required{% endif %}</dd></dl>
+{% elif section == "requests" %}{% for item in requests %}<p>{{ item.request|linebreaksbr }}</p>{% endfor %}{% endif %}
+{% endif %}{% if print_report %}<script>window.addEventListener('load', () => window.print());</script>{% endif %}</body></html>

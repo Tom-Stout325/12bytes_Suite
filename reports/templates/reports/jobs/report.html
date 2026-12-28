@@ -1,0 +1,4 @@
+{% extends "index.html" %}
+{% block title %}Job Profitability Report | MoneyPro{% endblock %}
+{% block extra_css %}<style>{% include "reports/jobs/_style.html" %}</style>{% endblock %}
+{% block content %}<main class="container py-3 job-report">{% include "reports/jobs/_financial.html" %}</main>{% endblock %}

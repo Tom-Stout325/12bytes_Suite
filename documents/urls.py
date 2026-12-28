@@ -18,4 +18,9 @@ urlpatterns = [
     path("files/", views.GeneralDocumentListView.as_view(), name="general_document_list"),
     path("files/upload/", views.GeneralDocumentUploadView.as_view(), name="upload_general_document"),
     path("files/<int:pk>/delete/", views.GeneralDocumentDeleteView.as_view(), name="delete_document"),
+    path(
+        "jobs/<int:job_pk>/files/<int:pk>/download/",
+        views.JobDocumentDownloadView.as_view(),
+        name="job_document_download",
+    ),
 ]

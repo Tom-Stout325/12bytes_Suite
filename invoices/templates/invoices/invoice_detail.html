@@ -688,11 +688,11 @@
               </article>
               <article class="invoice-kpi-card kpi-tax">
                 <div class="invoice-kpi-label">Worksheet expenses</div>
-                <div class="invoice-kpi-value money-counter" data-money-value="{{ taxable_expense_total|default:expense_total|default:0 }}">${{ taxable_expense_total|default:expense_total|floatformat:2|intcomma }}</div>
+                {% if taxable_expense_total == None %}<div class="invoice-kpi-value">Unavailable</div>{% else %}<div class="invoice-kpi-value money-counter" data-money-value="{{ taxable_expense_total|default:0 }}">${{ taxable_expense_total|floatformat:2|intcomma }}</div>{% endif %}
               </article>
               <article class="invoice-kpi-card kpi-tax">
                 <div class="invoice-kpi-label">Worksheet net</div>
-                <div class="invoice-kpi-value money-counter" data-money-value="{{ taxable_net_income|default:net_income|default:0 }}">${{ taxable_net_income|default:net_income|floatformat:2|intcomma }}</div>
+                {% if taxable_net_income == None %}<div class="invoice-kpi-value">Unavailable</div>{% else %}<div class="invoice-kpi-value money-counter" data-money-value="{{ taxable_net_income|default:0 }}">${{ taxable_net_income|floatformat:2|intcomma }}</div>{% endif %}
               </article>
             </div>
           {% else %}
@@ -879,8 +879,8 @@
           <div class="invoice-kpi-value">{{ mileage_total_miles|floatformat:1|intcomma }}</div>
         </article>
         <article class="invoice-kpi-card kpi-tax">
-          <div class="invoice-kpi-label">Legacy mileage estimate</div>
-          <div class="invoice-kpi-value">${{ mileage_deduction_total|default:0|floatformat:2|intcomma }}</div>
+          <div class="invoice-kpi-label">Eligible mileage deduction</div>
+          <div class="invoice-kpi-value">{% if mileage_deduction_total == None %}Unavailable{% else %}${{ mileage_deduction_total|floatformat:2|intcomma }}{% endif %}</div>
         </article>
       </div>
       <div class="invoice-table-wrap">

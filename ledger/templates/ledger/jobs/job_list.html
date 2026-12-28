@@ -33,7 +33,13 @@
         <option value="0" {% if active == "0" %}selected{% endif %}>Inactive</option>
       </select>
     </div>
-    <div class="col-12 col-md-1 d-grid">
+    <div class="col-6 col-md-3"><label for="archiveState">Jobs</label><select id="archiveState" class="form-select" name="archive">
+      <option value="current">Current</option><option value="archived" {% if request.GET.archive == "archived" %}selected{% endif %}>Archived</option>
+      <option value="all" {% if request.GET.archive == "all" %}selected{% endif %}>All Jobs</option></select></div>
+    <div class="col-6 col-md-2"><label for="year">Year</label><select id="year" name="year" class="form-select"><option value="">All years</option>{% for y in years %}<option {% if request.GET.year == y|stringformat:"s" %}selected{% endif %}>{{ y }}</option>{% endfor %}</select></div>
+    <div class="col-6 col-md-3"><label for="client">Client</label><select id="client" name="client" class="form-select"><option value="">All clients</option>{% for c in clients %}<option value="{{ c.pk }}" {% if request.GET.client == c.pk|stringformat:"s" %}selected{% endif %}>{{ c.display_name }}</option>{% endfor %}</select></div>
+    <div class="col-6 col-md-2"><label for="sort">Sort</label><select id="sort" name="sort" class="form-select"><option value="">Status and year</option><option value="name" {% if request.GET.sort == "name" %}selected{% endif %}>Name</option></select></div>
+    <div class="col-12 col-md-1 d-grid align-self-end">
       <button class="btn btn-outline-secondary">Go</button>
     </div>
   </form>
@@ -52,6 +58,7 @@
               </div>
             </div>
             <div class="text-end">
+              {% if j.archived_at %}<span class="badge text-bg-warning">Archived</span>{% endif %}
               {% if j.is_active %}
                 <span class="badge text-bg-success">Active</span>
               {% else %}
@@ -105,6 +112,7 @@
           <tr>
             <td class="fw-semibold">
               <a class="text-decoration-none" href="{% url 'ledger:job_detail' j.pk %}">{{ j.label }}</a>
+              {% if j.archived_at %}<span class="badge text-bg-warning">Archived</span>{% endif %}
               {% if not j.is_active %}<span class="badge text-bg-secondary ms-2">Inactive</span>{% endif %}
             </td>
             <td class="text-muted small">{{ j.job_number }} </td>
@@ -112,7 +120,7 @@
             <td class="text-muted small">{{ j.get_job_type_display }}</td>
             <td class="text-muted small">{% if j.city %}{{ j.city }}{% else %}—{% endif %}</td>
             <td class="text-end">
-              <a class="btn btn-sm btn-outline-primary" href="{% url 'ledger:job_update' j.pk %}">Edit</a>
+              {% if not j.archived_at %}<a class="btn btn-sm btn-outline-primary" href="{% url 'ledger:job_update' j.pk %}">Edit</a>{% endif %}
               <a class="btn btn-sm btn-outline-danger" href="{% url 'ledger:job_delete' j.pk %}">Delete</a>
             </td>
           </tr>

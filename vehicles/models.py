@@ -42,6 +42,7 @@ class Vehicle(BusinessOwnedModelMixin):
     )
     sold_date = models.DateField(blank=True, null=True, default=None)
     is_business = models.BooleanField(default=True)
+    is_travel_default = models.BooleanField(default=False, editable=False)
     is_active = models.BooleanField(default=True)
     sort_order = models.PositiveIntegerField(default=0)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -50,6 +51,7 @@ class Vehicle(BusinessOwnedModelMixin):
         ordering = ["sort_order", "label"]
         constraints = [
             models.UniqueConstraint(fields=["business", "label"], name="uniq_vehicle_business_label"),
+            models.UniqueConstraint(fields=["business"], condition=models.Q(is_travel_default=True), name="uniq_default_travel_vehicle"),
         ]
 
     def clean(self):
@@ -259,6 +261,7 @@ class VehicleYear(BusinessOwnedModelMixin):
         default=False, help_text="Confirm the selected deduction method for this vehicle and tax year.",
     )
 
+    mileage_rate_periods = models.JSONField(default=list, blank=True, editable=False)
     is_locked = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -275,7 +278,9 @@ class VehicleYear(BusinessOwnedModelMixin):
         if self.vehicle_id and self.business_id and self.vehicle.business_id != self.business_id:
             raise ValidationError({"vehicle": "Vehicle does not belong to this business."})
 
-        if self.odometer_end is not None and self.odometer_end < self.odometer_start:
+        from vehicles.mileage_rates import validate_periods
+        validate_periods(self.mileage_rate_periods, self.year)
+        if self.odometer_end is not None and self.odometer_start is not None and self.odometer_end < self.odometer_start:
             raise ValidationError({"odometer_end": "End odometer must be ≥ start odometer."})
 
         if self.vehicle_id and self.business_id and self.year:
@@ -495,10 +500,9 @@ class VehicleYear(BusinessOwnedModelMixin):
 
     @property
     def standard_mileage_deduction(self) -> Decimal | None:
-        if self.standard_mileage_rate is None:
-            return None
-        value = self.business_miles * Decimal(str(self.standard_mileage_rate))
-        return value.quantize(ONE_HUNDREDTH, rounding=ROUND_HALF_UP)
+        from vehicles.tax_calculation import calculate_vehicle_tax
+        results = calculate_vehicle_tax(business=self.business, year=self.year, vehicle_id=self.vehicle_id)
+        return next((v.mileage_deduction for v in results if v.vehicle_id == self.vehicle_id), None)
 
     @property
     def deduction_amount(self) -> Decimal | None:
@@ -518,7 +522,7 @@ class VehicleYear(BusinessOwnedModelMixin):
             flags.append("Business use over 95%")
         if self.business_miles == ZERO_TENTH:
             flags.append("No business miles logged")
-        if self.deduction_method == self.DeductionMethod.STANDARD_MILEAGE and self.standard_mileage_rate is None:
+        if self.deduction_method == self.DeductionMethod.STANDARD_MILEAGE and self.standard_mileage_rate is None and not self.mileage_rate_periods:
             flags.append("Standard mileage rate missing")
         if self.deduction_method == self.DeductionMethod.ACTUAL_EXPENSES and self.effective_annual_interest_paid == ZERO_CENTS:
             flags.append("No annual interest entered or generated")
@@ -537,6 +541,7 @@ class VehicleMiles(BusinessOwnedModelMixin):
         REIMBURSED = "reimbursed", "Reimbursed"
 
     date = models.DateField(default=timezone.now)
+    submission_id = models.UUIDField(null=True, editable=False)
     begin = models.DecimalField(max_digits=10, decimal_places=1, null=True, blank=True, validators=[MinValueValidator(0)])
     end = models.DecimalField(max_digits=10, decimal_places=1, null=True, blank=True, validators=[MinValueValidator(0)])
     total = models.DecimalField(max_digits=10, decimal_places=1, null=True, blank=True, editable=False)
@@ -550,6 +555,10 @@ class VehicleMiles(BusinessOwnedModelMixin):
 
     class Meta:
         ordering = ["-date", "-id"]
+        constraints = [
+            models.UniqueConstraint(fields=["business", "submission_id"], condition=models.Q(submission_id__isnull=False),
+                                    name="uniq_mileage_business_submission"),
+        ]
         indexes = [
             models.Index(fields=["business", "date"]),
             models.Index(fields=["business", "vehicle"]),
@@ -565,7 +574,7 @@ class VehicleMiles(BusinessOwnedModelMixin):
             raise ValidationError({"job": "Job does not belong to this business."})
         if self.invoice_id and self.business_id and self.invoice.business_id != self.business_id:
             raise ValidationError({"invoice": "Invoice does not belong to this business."})
-        if self.invoice_id and self.job_id and self.invoice.job_id and self.invoice.job_id != self.job_id:
+        if self.invoice_id and self.job_id and self.invoice.job_id != self.job_id:
             raise ValidationError({"invoice": "Selected invoice does not belong to the selected job."})
 
         if self.begin is not None and self.end is not None:

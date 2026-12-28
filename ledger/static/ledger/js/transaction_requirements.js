@@ -122,7 +122,7 @@
   function openOptionalAccordionIfNeeded(requires) {
     if (!optCollapseEl) return;
 
-    const needsAccordion = !!(requires.team || requires.job || requires.receipt || requires.asset || isFilled(assetSel));
+    const needsAccordion = !!(requires.team || requires.job || requires.receipt || requires.asset || isFilled(assetSel) || isFilled(jobSel));
     const hasErrors = optCollapseEl.querySelector(".is-invalid, .invalid-feedback.d-block");
 
     if (!needsAccordion && !hasErrors) return;
@@ -141,10 +141,10 @@
     if (!currentRules) {
       transportWrap && (transportWrap.style.display = "none");
       vehicleWrap && (vehicleWrap.style.display = "none");
-      contactWrap && (contactWrap.style.display = "none");
+      if (contactWrap) contactWrap.style.display = isFilled(contactSel) ? "" : "none";
 
       teamWrap && (teamWrap.style.display = "none");
-      jobWrap && (jobWrap.style.display = "none");
+      if (jobWrap) jobWrap.style.display = "";
       receiptWrap && (receiptWrap.style.display = "none");
       if (assetReq) assetReq.classList.add("d-none");
 
@@ -155,7 +155,7 @@
     const vehicleRule = currentRules.vehicle_rule || "none";
 
     // Contact
-    if (contactWrap) contactWrap.style.display = requires.contact ? "" : "none";
+    if (contactWrap) contactWrap.style.display = requires.contact || isFilled(contactSel) ? "" : "none";
     if (contactReq) contactReq.classList.toggle("d-none", !requires.contact);
 
     // Transport
@@ -166,7 +166,7 @@
     if (teamWrap) teamWrap.style.display = requires.team ? "" : "none";
     if (teamReq) teamReq.classList.toggle("d-none", !requires.team);
 
-    if (jobWrap) jobWrap.style.display = requires.job ? "" : "none";
+    if (jobWrap) jobWrap.style.display = "";
     if (jobReq) jobReq.classList.toggle("d-none", !requires.job);
 
     if (receiptWrap) receiptWrap.style.display = requires.receipt ? "" : "none";
@@ -218,28 +218,31 @@
     const vehicleReqNow = (vehicleRule === "always") || (vehicleRule === "business_vehicle" && t === "business_vehicle");
     markRequired("vehicle", vehicleReqNow);
 
-    let missing = 0;
+    const missing = [];
     const desc = document.getElementById("id_description");
-    if (!isFilled(desc)) missing++;
+    if (!isFilled(desc)) missing.push("Description");
     const amt = document.getElementById("id_amount");
-    if (!isFilled(amt)) missing++;
+    if (!isFilled(amt)) missing.push("Amount");
     const date = document.getElementById("id_date") || document.getElementById("id_next_run_date");
-    if (date && !isFilled(date)) missing++;
+    if (date && !isFilled(date)) missing.push("Date");
 
-    if (requires.contact && !isFilled(contactSel)) missing++;
-    if (requires.team && !isFilled(teamSel)) missing++;
-    if (requires.job && !isFilled(jobSel)) missing++;
-    if (requires.invoice_number && !isFilled(invoiceInput)) missing++;
-    if (requires.receipt && !isFilled(receiptInput)) missing++;
+    if (requires.contact && !isFilled(contactSel)) missing.push("Contact");
+    if (requires.team && !isFilled(teamSel)) missing.push("Team");
+    if (requires.job && !isFilled(jobSel)) missing.push("Job");
+    if (requires.invoice_number && !isFilled(invoiceInput)) missing.push("Invoice number");
+    const clearingReceipt = form.querySelector('[name="receipt-clear"]')?.checked;
+    const uploadingReceipt = isFilled(receiptInput);
+    if (clearingReceipt && uploadingReceipt) missing.push("Choose either replace or clear receipt");
+    else if (requires.receipt && !uploadingReceipt && (clearingReceipt || form.dataset.existingReceipt !== "yes")) missing.push("Receipt");
     const equipmentSupplied = equipmentMode?.value === "new"
       ? isFilled(document.getElementById("id_purchase-name")) && isFilled(document.getElementById("id_purchase-asset_type"))
       : isFilled(assetSel) && !assetSel.disabled;
-    if (requires.asset && !equipmentSupplied) missing++;
-    if (requires.transport && !isFilled(transportSel)) missing++;
-    if (vehicleReqNow && !isFilled(vehicleSel)) missing++;
+    if (requires.asset && !equipmentSupplied) missing.push("Equipment");
+    if (requires.transport && !isFilled(transportSel)) missing.push("Transport");
+    if (vehicleReqNow && !isFilled(vehicleSel)) missing.push("Vehicle");
 
-    if (missing === 0) setBadge("All set", "ok");
-    else setBadge(`${missing} missing`, "warn");
+    if (missing.length === 0) setBadge("All set", "ok");
+    else setBadge(`${missing.length} missing · ${missing.join(", ")}`, "warn");
   }
 
   async function fetchRules(pk) {
@@ -260,7 +263,13 @@
     }
 
     try {
-      currentRules = await fetchRules(pk);
+      const rules = await fetchRules(pk);
+      if (String(pk) !== subSel.value) return;
+      currentRules = rules;
+      if (rules.vehicle_rule === "business_vehicle" && transportSel?.value === "business_vehicle"
+          && vehicleSel && !vehicleSel.value && form.dataset.defaultVehicle) {
+        vehicleSel.value = form.dataset.defaultVehicle;
+      }
       applyVisibility();
       renderHints(currentRules.hints || []);
       updateChecklistAndBadge();
@@ -274,6 +283,9 @@
 
   function onTransportChange() {
     if (!currentRules) return;
+    if (transportSel.value === "business_vehicle" && vehicleSel && !vehicleSel.value && form.dataset.defaultVehicle) {
+      vehicleSel.value = form.dataset.defaultVehicle;
+    }
     applyVisibility();
     updateChecklistAndBadge();
   }

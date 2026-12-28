@@ -6,7 +6,7 @@
 {% block content %}
 <div class="container-fluid px-2 px-md-3 py-3">
 
-  <div class="d-flex justify-content-between align-items-center mb-3">
+  <div class="d-flex flex-column flex-md-row justify-content-between align-items-md-center gap-2 mb-3">
     <div>
       <h1 class="h4 mb-0">{% if object %}Edit Job{% else %}New Job{% endif %}</h1>
       <div class="text-muted small">Jobs link transactions + invoices for profitability reporting.</div>
@@ -14,10 +14,13 @@
     <a class="btn btn-outline-secondary" href="{% url 'ledger:job_list' %}">Back</a>
   </div>
 
-  <div class="card shadow-sm">
-    <div class="card-body p-3 p-md-4">
-      <form method="post" novalidate>
-        {% csrf_token %}
+  <form method="post" enctype="multipart/form-data" novalidate>
+    {% csrf_token %}
+    {{ form.non_field_errors }}
+
+    <div class="card shadow-sm mb-3">
+      <div class="card-body p-3 p-md-4">
+        <h2 class="h6 mb-3">General Job Information</h2>
 
         {% if object and object.job_number %}
           <div class="alert alert-light border mb-3">
@@ -29,35 +32,322 @@
         <div class="row g-3">
           <div class="col-12 col-md-8">{{ form.label|as_crispy_field }}</div>
           <div class="col-12 col-md-4">{{ form.job_year|as_crispy_field }}</div>
-
           <div class="col-12 col-md-6">{{ form.client|as_crispy_field }}</div>
           <div class="col-12 col-md-6">{{ form.job_type|as_crispy_field }}</div>
-
           <div class="col-12 col-md-6">{{ form.city|as_crispy_field }}</div>
           <div class="col-12 col-md-6">{{ form.address|as_crispy_field }}</div>
-
           <div class="col-12">{{ form.notes|as_crispy_field }}</div>
 
           <div class="col-12">
             <div class="form-check">
               {{ form.is_active }}
               <label class="form-check-label" for="{{ form.is_active.id_for_label }}">Active</label>
+              {{ form.is_active.errors }}
             </div>
           </div>
         </div>
+      </div>
+    </div>
 
-        <div class="d-flex gap-2 mt-3">
-          <button class="btn btn-primary" type="submit">Save</button>
-          <a class="btn btn-outline-secondary" href="{% url 'ledger:job_list' %}">Cancel</a>
+    <div class="card shadow-sm mb-3">
+      <div class="card-body p-3 p-md-4">
+        <div class="form-check form-switch">
+          {{ form.is_drone_job }}
+          <label class="form-check-label fw-semibold" for="{{ form.is_drone_job.id_for_label }}">Drone Job</label>
+        </div>
+        {{ form.is_drone_job.errors }}
+        <div class="text-muted small mt-1">Enable this only when the job includes drone operations planning.</div>
+      </div>
+    </div>
+
+    <div id="droneOperationsSection" class="card shadow-sm mb-3 {% if not form.is_drone_job.value %}d-none{% endif %}" aria-hidden="{% if form.is_drone_job.value %}false{% else %}true{% endif %}">
+      <div class="card-body p-3 p-md-4">
+        <h2 class="h6 mb-3">Drone Operations</h2>
+
+        {% with selected_airspaces=form.airspace_classifications.value %}
+          <section class="mb-4" aria-labelledby="airspaceClassificationHeading">
+            <h3 id="airspaceClassificationHeading" class="h6">Airspace Classification</h3>
+            <div class="text-muted small mb-2">Planning and recordkeeping only; classifications do not determine legal authorization.</div>
+            <div class="d-flex flex-wrap gap-2" role="group" aria-label="Airspace classification">
+              {% for value, label in airspace_choices %}
+                <input
+                  type="checkbox"
+                  class="btn-check airspace-choice"
+                  name="airspace_classifications"
+                  value="{{ value }}"
+                  id="airspaceChoice{{ forloop.counter }}"
+                  data-airspace-value="{{ value }}"
+                  {% if value in selected_airspaces %}checked{% endif %}
+                  autocomplete="off">
+                <label class="btn btn-outline-primary" for="airspaceChoice{{ forloop.counter }}">{{ label }}</label>
+              {% endfor %}
+            </div>
+            {{ form.airspace_classifications.errors }}
+          </section>
+        {% endwith %}
+
+        <div class="row g-3">
+          <div class="col-12 col-lg-6">
+            <section class="border rounded p-3 h-100" aria-labelledby="authorizationHeading">
+              <h3 id="authorizationHeading" class="h6">Airspace Authorization</h3>
+              <div class="form-check mb-2">
+                {{ form.airspace_authorization_required }}
+                <label class="form-check-label" for="{{ form.airspace_authorization_required.id_for_label }}">Authorization Required?</label>
+              </div>
+              <div id="airspaceAuthorizationConditional" class="{% if not form.airspace_authorization_required.value %}d-none{% endif %}">
+                <div class="form-check mb-2">
+                  {{ form.airspace_authorization_applied_for }}
+                  <label class="form-check-label" for="{{ form.airspace_authorization_applied_for.id_for_label }}">Authorization Applied For?</label>
+                </div>
+                <div class="form-check">
+                  {{ form.airspace_authorization_approved }}
+                  <label class="form-check-label" for="{{ form.airspace_authorization_approved.id_for_label }}">Authorization Approved?</label>
+                </div>
+              </div>
+              {{ form.airspace_authorization_required.errors }}
+              {{ form.airspace_authorization_applied_for.errors }}
+              {{ form.airspace_authorization_approved.errors }}
+            </section>
+          </div>
+
+          <div class="col-12 col-lg-6">
+            <section class="border rounded p-3 h-100" aria-labelledby="waiverHeading">
+              <h3 id="waiverHeading" class="h6">Operational Waiver</h3>
+              <div class="form-check mb-2">
+                {{ form.operational_waiver_required }}
+                <label class="form-check-label" for="{{ form.operational_waiver_required.id_for_label }}">Waiver Required?</label>
+              </div>
+              <div id="operationalWaiverConditional" class="{% if not form.operational_waiver_required.value %}d-none{% endif %}">
+                <div class="form-check mb-2">
+                  {{ form.operational_waiver_applied_for }}
+                  <label class="form-check-label" for="{{ form.operational_waiver_applied_for.id_for_label }}">Waiver Applied For?</label>
+                </div>
+                <div class="form-check">
+                  {{ form.operational_waiver_approved }}
+                  <label class="form-check-label" for="{{ form.operational_waiver_approved.id_for_label }}">Waiver Approved?</label>
+                </div>
+              </div>
+              {{ form.operational_waiver_required.errors }}
+              {{ form.operational_waiver_applied_for.errors }}
+              {{ form.operational_waiver_approved.errors }}
+            </section>
+          </div>
         </div>
 
-      </form>
+        <section class="border rounded p-3 mt-3" aria-labelledby="flightCrewHeading">
+          <h3 id="flightCrewHeading" class="h6">Flight Crew</h3>
+          <div class="form-check mb-2">
+            {{ form.visual_observer_required }}
+            <label class="form-check-label" for="{{ form.visual_observer_required.id_for_label }}">Visual Observer Required?</label>
+          </div>
+          <div id="visualObserverConditional" class="{% if not form.visual_observer_required.value %}d-none{% endif %}">
+            <label class="form-label" for="{{ form.visual_observer_name.id_for_label }}">VO Name</label>
+            {{ form.visual_observer_name }}
+            {{ form.visual_observer_name.errors }}
+          </div>
+          {{ form.visual_observer_required.errors }}
+        </section>
+      </div>
     </div>
-  </div>
+
+    <div class="card shadow-sm mb-3">
+      <div class="card-body p-3 p-md-4">
+        <div class="d-flex flex-column flex-sm-row justify-content-between align-items-sm-center gap-2 mb-3">
+          <div>
+            <h2 class="h6 mb-0">Special Requests</h2>
+            <div class="text-muted small">Add each request separately. Empty new rows are ignored.</div>
+          </div>
+          <button type="button" class="btn btn-outline-primary btn-sm" id="addSpecialRequest">Add Special Request</button>
+        </div>
+
+        {{ special_request_formset.management_form }}
+        <div id="specialRequestRows" class="vstack gap-3">
+          {% for request_form in special_request_formset.forms %}
+            <div class="border rounded p-3 special-request-row" data-request-row>
+              {{ request_form.id }}
+              <label class="form-label" for="{{ request_form.request.id_for_label }}">Special Request {{ forloop.counter }}</label>
+              {{ request_form.request }}
+              {{ request_form.request.errors }}
+              <div class="d-flex justify-content-end mt-2">
+                <span class="d-none">{{ request_form.DELETE }}</span>
+                <button type="button" class="btn btn-outline-danger btn-sm" data-remove-request>Remove</button>
+              </div>
+              {{ request_form.non_field_errors }}
+            </div>
+          {% endfor %}
+        </div>
+        <template id="specialRequestTemplate">
+          <div class="border rounded p-3 special-request-row" data-request-row>
+            {{ special_request_formset.empty_form.id }}
+            <label class="form-label" for="{{ special_request_formset.empty_form.request.id_for_label }}">Special Request</label>
+            {{ special_request_formset.empty_form.request }}
+            <div class="d-flex justify-content-end mt-2">
+              <span class="d-none">{{ special_request_formset.empty_form.DELETE }}</span>
+              <button type="button" class="btn btn-outline-danger btn-sm" data-remove-request>Remove</button>
+            </div>
+          </div>
+        </template>
+      </div>
+    </div>
+
+    <div class="card shadow-sm mb-3">
+      <div class="card-body p-3 p-md-4">
+        <div class="d-flex flex-column flex-sm-row justify-content-between align-items-sm-center gap-2 mb-3">
+          <div>
+            <h2 class="h6 mb-0">Documents</h2>
+            <div class="text-muted small">Attach supporting files to this job. Allowed files are limited to common documents and images up to 25 MB.</div>
+          </div>
+          <button type="button" class="btn btn-outline-primary btn-sm" id="addJobDocument">Add Document</button>
+        </div>
+
+        {{ document_formset.management_form }}
+        <div id="jobDocumentRows" class="vstack gap-3">
+          {% for document_form in document_formset.forms %}
+            <div class="border rounded p-3 job-document-row" data-document-row>
+              {{ document_form.id }}
+              <div class="row g-3">
+                <div class="col-12 col-md-5">
+                  <label class="form-label" for="{{ document_form.title.id_for_label }}">Title (optional)</label>
+                  {{ document_form.title }}
+                  {{ document_form.title.errors }}
+                </div>
+                <div class="col-12 col-md-4">
+                  <label class="form-label" for="{{ document_form.document_type.id_for_label }}">Document Type</label>
+                  {{ document_form.document_type }}
+                  {{ document_form.document_type.errors }}
+                </div>
+                <div class="col-12 col-md-3">
+                  {% if document_form.instance.pk %}
+                    <div class="form-label">Current File</div>
+                    <div class="small text-muted text-break">{{ document_form.instance.original_filename }}</div>
+                    <div class="small text-muted">Leave this document unchanged or remove it below.</div>
+                  {% else %}
+                    <label class="form-label" for="{{ document_form.file.id_for_label }}">File</label>
+                    {{ document_form.file }}
+                    {{ document_form.file.errors }}
+                  {% endif %}
+                </div>
+              </div>
+              <div class="d-flex justify-content-end mt-2">
+                <span class="d-none">{{ document_form.DELETE }}</span>
+                <button type="button" class="btn btn-outline-danger btn-sm" data-remove-document>Remove</button>
+              </div>
+              {{ document_form.non_field_errors }}
+            </div>
+          {% endfor %}
+        </div>
+        <template id="jobDocumentTemplate">
+          <div class="border rounded p-3 job-document-row" data-document-row>
+            {{ document_formset.empty_form.id }}
+            <div class="row g-3">
+              <div class="col-12 col-md-5">
+                <label class="form-label" for="{{ document_formset.empty_form.title.id_for_label }}">Title (optional)</label>
+                {{ document_formset.empty_form.title }}
+              </div>
+              <div class="col-12 col-md-4">
+                <label class="form-label" for="{{ document_formset.empty_form.document_type.id_for_label }}">Document Type</label>
+                {{ document_formset.empty_form.document_type }}
+              </div>
+              <div class="col-12 col-md-3">
+                <label class="form-label" for="{{ document_formset.empty_form.file.id_for_label }}">File</label>
+                {{ document_formset.empty_form.file }}
+              </div>
+            </div>
+            <div class="d-flex justify-content-end mt-2">
+              <span class="d-none">{{ document_formset.empty_form.DELETE }}</span>
+              <button type="button" class="btn btn-outline-danger btn-sm" data-remove-document>Remove</button>
+            </div>
+          </div>
+        </template>
+      </div>
+    </div>
+
+    <div class="d-flex flex-column flex-sm-row gap-2 mt-3">
+      <button class="btn btn-primary" type="submit">Save</button>
+      <a class="btn btn-outline-secondary" href="{% url 'ledger:job_list' %}">Cancel</a>
+    </div>
+  </form>
 
   <div class="text-muted small mt-3">
     Note: the Client dropdown shows Contacts marked as <span class="fw-semibold">Customer</span>.
   </div>
-
 </div>
+
+<script>
+(() => {
+  const form = document.querySelector("form[enctype='multipart/form-data']");
+  const droneToggle = document.getElementById("{{ form.is_drone_job.id_for_label }}");
+  const droneSection = document.getElementById("droneOperationsSection");
+  const syncVisibility = (toggle, section) => {
+    if (!toggle || !section) return;
+    const visible = toggle.checked;
+    section.classList.toggle("d-none", !visible);
+    section.setAttribute("aria-hidden", visible ? "false" : "true");
+  };
+
+  syncVisibility(droneToggle, droneSection);
+  droneToggle?.addEventListener("change", () => syncVisibility(droneToggle, droneSection));
+
+  const airspaceChoices = [...document.querySelectorAll(".airspace-choice")];
+  airspaceChoices.forEach((choice) => {
+    choice.addEventListener("change", () => {
+      if (choice.dataset.airspaceValue === "G") {
+        airspaceChoices
+          .filter((candidate) => candidate.dataset.airspaceValue === "G")
+          .forEach((candidate) => { candidate.checked = choice.checked; });
+      }
+    });
+  });
+  const gSelected = airspaceChoices.some((choice) => choice.dataset.airspaceValue === "G" && choice.checked);
+  airspaceChoices
+    .filter((choice) => choice.dataset.airspaceValue === "G")
+    .forEach((choice) => { choice.checked = gSelected; });
+
+  const conditionalField = (toggleId, sectionId) => {
+    const toggle = document.getElementById(toggleId);
+    const section = document.getElementById(sectionId);
+    syncVisibility(toggle, section);
+    toggle?.addEventListener("change", () => syncVisibility(toggle, section));
+  };
+  conditionalField("{{ form.airspace_authorization_required.id_for_label }}", "airspaceAuthorizationConditional");
+  conditionalField("{{ form.operational_waiver_required.id_for_label }}", "operationalWaiverConditional");
+  conditionalField("{{ form.visual_observer_required.id_for_label }}", "visualObserverConditional");
+
+  const addFormRow = (buttonId, templateId, containerId, totalId) => {
+    const button = document.getElementById(buttonId);
+    const template = document.getElementById(templateId);
+    const container = document.getElementById(containerId);
+    const total = document.getElementById(totalId);
+    button?.addEventListener("click", () => {
+      const index = Number(total.value);
+      const html = template.innerHTML.replaceAll("__prefix__", index);
+      container.insertAdjacentHTML("beforeend", html);
+      total.value = index + 1;
+    });
+  };
+
+  addFormRow("addSpecialRequest", "specialRequestTemplate", "specialRequestRows", "id_special_requests-TOTAL_FORMS");
+  addFormRow("addJobDocument", "jobDocumentTemplate", "jobDocumentRows", "id_documents-TOTAL_FORMS");
+
+  document.addEventListener("click", (event) => {
+    const requestButton = event.target.closest("[data-remove-request]");
+    const documentButton = event.target.closest("[data-remove-document]");
+    const row = requestButton?.closest("[data-request-row]") || documentButton?.closest("[data-document-row]");
+    if (!row) return;
+    const deleteInput = row.querySelector("input[name$='-DELETE']");
+    if (deleteInput) {
+      deleteInput.checked = true;
+      row.classList.add("d-none");
+    } else {
+      row.remove();
+    }
+  });
+
+  form?.addEventListener("submit", (event) => {
+    if (form.querySelector("input[name$='-DELETE']:checked") && !window.confirm("Remove the selected items from this job?")) {
+      event.preventDefault();
+    }
+  });
+})();
+</script>
 {% endblock %}

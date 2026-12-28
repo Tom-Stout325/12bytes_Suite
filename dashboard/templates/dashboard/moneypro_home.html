@@ -377,8 +377,70 @@
 
     const incomeBDLabels0 = {{ income_breakdown_labels_json|safe }};
     const incomeBDValues0 = {{ income_breakdown_values_json|safe }};
+    const incomeBDKeys0 = {{ income_breakdown_keys_json|safe }};
     const expenseBDLabels0 = {{ expense_breakdown_labels_json|safe }};
     const expenseBDValues0 = {{ expense_breakdown_values_json|safe }};
+    const expenseBDKeys0 = {{ expense_breakdown_keys_json|safe }};
+
+    const BREAKDOWN_PALETTE = [
+      "#3498DB",
+      "#E67E22",
+      "#2A9D8F",
+      "#8B5CF6",
+      "#E05D5D",
+      "#D4AC35",
+    ];
+    const BREAKDOWN_OTHER_COLOR = "#94A3B8";
+
+    function stableBreakdownHash(value) {
+      let hash = 2166136261;
+      for (let index = 0; index < value.length; index += 1) {
+        hash ^= value.charCodeAt(index);
+        hash = Math.imul(hash, 16777619);
+      }
+      return hash >>> 0;
+    }
+
+    function resolveBreakdownColors(labels, keys) {
+      const entries = (labels || []).map((label, index) => {
+        const suppliedKey = String((keys || [])[index] || "").trim();
+        const key = suppliedKey || `label:${String(label || "")}`;
+        return {
+          key,
+          isOther: key === "other" || label === "Other",
+        };
+      });
+
+      const colorsByKey = new Map();
+      const usedColors = new Set();
+      const visibleKeys = [...new Set(
+        entries.filter((entry) => !entry.isOther).map((entry) => entry.key)
+      )].sort();
+
+      visibleKeys.forEach((key) => {
+        const startIndex = stableBreakdownHash(key) % BREAKDOWN_PALETTE.length;
+        let assignedColor = null;
+
+        for (let offset = 0; offset < BREAKDOWN_PALETTE.length; offset += 1) {
+          const color = BREAKDOWN_PALETTE[
+            (startIndex + offset) % BREAKDOWN_PALETTE.length
+          ];
+          if (!usedColors.has(color)) {
+            assignedColor = color;
+            break;
+          }
+        }
+
+        // The breakdown displays at most six named categories; this fallback
+        // keeps the resolver safe if that display limit changes later.
+        colorsByKey.set(key, assignedColor || BREAKDOWN_PALETTE[startIndex]);
+        usedColors.add(colorsByKey.get(key));
+      });
+
+      return entries.map((entry) => (
+        entry.isOther ? BREAKDOWN_OTHER_COLOR : colorsByKey.get(entry.key)
+      ));
+    }
 
     const el = document.getElementById("incomeExpenseChart");
     if (!el) return;
@@ -409,13 +471,21 @@
     const bdIncome = document.getElementById("bdIncome");
     const bdExpenses = document.getElementById("bdExpenses");
     const bdPeriodLabel = document.getElementById("breakdownPeriodLabel");
+    const breakdownSurfaceColor = getComputedStyle(document.documentElement)
+      .getPropertyValue("--mp-surface")
+      .trim() || "#ffffff";
 
     const bdChart = bdCanvas
       ? new Chart(bdCanvas, {
           type: "doughnut",
           data: {
             labels: incomeBDLabels0,
-            datasets: [{ data: incomeBDValues0 }],
+            datasets: [{
+              data: incomeBDValues0,
+              backgroundColor: resolveBreakdownColors(incomeBDLabels0, incomeBDKeys0),
+              borderColor: breakdownSurfaceColor,
+              borderWidth: 2,
+            }],
           },
           options: {
             responsive: true,
@@ -427,7 +497,12 @@
                 callbacks: {
                   label: function (ctx) {
                     const v = Number(ctx.parsed || 0);
-                    return `${ctx.label}: $${v.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+                    const total = (ctx.dataset.data || []).reduce(
+                      (sum, value) => sum + Number(value || 0),
+                      0
+                    );
+                    const pct = total ? Math.round((v / total) * 100) : 0;
+                    return `${ctx.label}: $${v.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (${pct}%)`;
                   },
                 },
               },
@@ -436,7 +511,7 @@
         })
       : null;
 
-    function renderBreakdownLegend(labels, values) {
+    function renderBreakdownLegend(labels, values, keys) {
       if (!bdLegend) return;
       bdLegend.innerHTML = "";
       const total = (values || []).reduce((a, b) => a + Number(b || 0), 0);
@@ -446,19 +521,44 @@
         return;
       }
 
+      const colors = resolveBreakdownColors(labels, keys);
       labels.forEach((name, idx) => {
         const v = Number(values[idx] || 0);
         const pct = total ? Math.round((v / total) * 100) : 0;
 
         const row = document.createElement("div");
-        row.className = "d-flex justify-content-between align-items-start gap-2";
+        row.className = "breakdown-legend-row d-flex justify-content-between align-items-start gap-2";
 
         const left = document.createElement("div");
-        left.innerHTML = `<div class="fw-semibold">${name}</div><div class="text-muted small">${pct}%</div>`;
+        left.className = "d-flex align-items-start gap-2 flex-grow-1";
+
+        const indicator = document.createElement("span");
+        indicator.className = "breakdown-color-indicator";
+        indicator.style.backgroundColor = colors[idx];
+        indicator.setAttribute("aria-hidden", "true");
+
+        const label = document.createElement("div");
+        label.className = "breakdown-legend-label";
+
+        const nameElement = document.createElement("div");
+        nameElement.className = "fw-semibold";
+        nameElement.textContent = name;
+
+        const percentageElement = document.createElement("div");
+        percentageElement.className = "text-muted small";
+        percentageElement.textContent = `${pct}%`;
+
+        label.appendChild(nameElement);
+        label.appendChild(percentageElement);
+        left.appendChild(indicator);
+        left.appendChild(label);
 
         const right = document.createElement("div");
         right.className = "text-end text-nowrap";
-        right.innerHTML = `<div class="fw-semibold">$${v.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>`;
+        const amount = document.createElement("div");
+        amount.className = "fw-semibold";
+        amount.textContent = `$${v.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+        right.appendChild(amount);
 
         row.appendChild(left);
         row.appendChild(right);
@@ -467,8 +567,8 @@
     }
 
     let latestBreakdown = {
-      income: { labels: incomeBDLabels0, values: incomeBDValues0 },
-      expense: { labels: expenseBDLabels0, values: expenseBDValues0 },
+      income: { labels: incomeBDLabels0, values: incomeBDValues0, keys: incomeBDKeys0 },
+      expense: { labels: expenseBDLabels0, values: expenseBDValues0, keys: expenseBDKeys0 },
     };
 
     function applyBreakdown(which) {
@@ -476,8 +576,9 @@
       const b = which === "expense" ? latestBreakdown.expense : latestBreakdown.income;
       bdChart.data.labels = b.labels || [];
       bdChart.data.datasets[0].data = b.values || [];
+      bdChart.data.datasets[0].backgroundColor = resolveBreakdownColors(b.labels, b.keys);
       bdChart.update();
-      renderBreakdownLegend(b.labels || [], b.values || []);
+      renderBreakdownLegend(b.labels || [], b.values || [], b.keys || []);
     }
 
     // initial render
@@ -542,10 +643,12 @@
         income: {
           labels: data.income_breakdown_labels || [],
           values: data.income_breakdown_values || [],
+          keys: data.income_breakdown_keys || [],
         },
         expense: {
           labels: data.expense_breakdown_labels || [],
           values: data.expense_breakdown_values || [],
+          keys: data.expense_breakdown_keys || [],
         },
       };
       if (bdExpenses && bdExpenses.checked) {

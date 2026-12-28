@@ -1,0 +1,6 @@
+{% extends "index.html" %}{% block title %}Mileage record | MoneyPro{% endblock %}
+{% block content %}<div class="container py-3"><a href="{% url 'vehicles:vehicle_miles_list' %}?year={{ trip.date.year }}">Mileage Log</a>
+<h1 class="h4 mt-2">{{ trip.vehicle.label }} · {{ trip.date }}</h1><dl><dt>Trip type</dt><dd>{{ trip.get_mileage_type_display }}</dd>
+<dt>Odometer</dt><dd>{{ trip.begin|default_if_none:"—" }} – {{ trip.end|default_if_none:"—" }}</dd><dt>Miles</dt><dd>{{ trip.total|default_if_none:"Unavailable" }}</dd>
+{% if trip.job_id and trip.job.business_id == request.business.pk %}<dt>Job</dt><dd><a href="{% url 'ledger:job_detail' trip.job_id %}">{{ trip.job }}</a></dd>{% endif %}
+{% if trip.notes %}<dt>Notes</dt><dd>{{ trip.notes|linebreaksbr }}</dd>{% endif %}</dl></div>{% endblock %}

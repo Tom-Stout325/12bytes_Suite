@@ -1,0 +1,46 @@
+{% load formatting humanize %}
+{% include "reports/jobs/_header.html" %}
+<h2>Financial performance</h2>
+{% include "reports/jobs/_metrics.html" with financial_report=True %}
+<div class="section-heading"><h2>Actual expense breakdown</h2>
+{% if can_customize %}<a class="btn btn-outline-secondary btn-sm interactive" href="{% url 'reports:job_expense_customize' job.pk %}">Customize</a>{% endif %}</div>
+<table class="table table-sm"><thead><tr><th>Expense category</th><th class="number">Actual expense</th><th class="number">Share</th></tr></thead><tbody>
+{% for name, total, pct in figures.breakdown %}<tr><th scope="row">{{ name }}</th><td class="number">{{ total|money }}</td><td class="number">{% if pct != None %}{{ pct|floatformat:2 }}%{% else %}—{% endif %}</td></tr>
+{% empty %}<tr><td colspan="3">No cash expenses recorded.</td></tr>{% endfor %}</tbody>
+<tfoot><tr class="subtotal"><th>Total Actual Expenses</th><td class="number">{{ figures.expenses|money }}</td><td class="number">{% if figures.expenses %}100.00%{% else %}—{% endif %}</td></tr></tfoot></table>
+
+<h2>Tax summary</h2>
+<p>Income represents classified taxable receipts. These job-level figures are informational and do not affect cash profitability.</p>
+{% if figures.total_deductions == None or not figures.income_complete %}<p class="alert alert-warning"><strong>Tax information incomplete.</strong> The amounts marked incomplete include only confirmed portions. Dependent totals are unavailable.</p>{% endif %}
+<table class="table table-sm"><tbody>
+<tr><th>Income</th><td class="number">{% include "reports/jobs/_known_amount.html" with value=figures.taxable complete=figures.income_complete only %}</td></tr>
+<tr><th>Deductible Non-Vehicle Expenses</th><td class="number">{% include "reports/jobs/_known_amount.html" with value=figures.nonvehicle complete=figures.nonvehicle_complete only %}</td></tr>
+{% if figures.actual_method_applies %}<tr><th>Deductible Vehicle Expenses</th><td class="number">{% include "reports/jobs/_known_amount.html" with value=figures.vehicle complete=figures.actual_vehicle_complete only %}</td></tr>{% endif %}
+{% if figures.other_vehicle %}<tr><th>Other eligible vehicle-related costs</th><td class="number">{{ figures.other_vehicle|money }}</td></tr>{% endif %}
+<tr class="subtotal"><th>Total Deductible Expenses</th><td class="number">{% include "reports/jobs/_known_amount.html" with value=figures.deductible complete=figures.expenses_complete only %}</td></tr>
+{% if figures.mileage_applies %}<tr><th>Deductible Mileage Amount</th><td class="number">{% if figures.mileage_deduction != None %}{{ figures.mileage_deduction|money }}{% else %}Unavailable{% endif %}</td></tr>{% endif %}
+<tr class="subtotal"><th>Total Tax Deductions</th><td class="number">{% if figures.total_deductions != None %}{{ figures.total_deductions|money }}{% else %}Unavailable{% endif %}</td></tr>
+{% if figures.has_covered_mileage %}<tr><th>Expenses Covered by Standard Mileage</th><td class="number">{{ figures.covered_mileage|money }}</td></tr><tr><td colspan="2"><small>These actual expenses are included in financial profitability but are not separately deducted for tax purposes because they are covered by the standard mileage deduction.</small></td></tr>{% endif %}
+{% if figures.unresolved_expenses %}<tr><th>Vehicle expenses awaiting review</th><td class="number">{{ figures.unresolved_expenses|money }}</td></tr>{% endif %}
+<tr><th>Non-Deductible Expenses or Portions</th><td class="number">{{ figures.nondeductible|money }}{% if not figures.expenses_complete %} · incomplete{% endif %}</td></tr>
+<tr><th>Net Actual Income</th><td class="number">{{ figures.profit|money }}</td></tr>
+<tr class="grand-total"><th>Net Taxable Income</th><td class="number">{% if figures.net_taxable != None %}{{ figures.net_taxable|money }}{% else %}Unavailable{% endif %}</td></tr>
+</tbody></table>
+
+<h2>Mileage summary</h2>
+{% for year, vehicle, method, miles, rate, estimate in figures.rates %}
+<p><strong>{{ vehicle }} · {{ year }}</strong><br>{% if miles != None %}{{ miles|floatformat:1|intcomma }} business miles{% else %}Business distance unavailable{% endif %} ·
+{% if method == 'actual_expenses' %}Actual expenses{% elif method == 'standard_mileage' %}Standard mileage{% if rate != None %} · {{ rate }} USD/mi{% endif %}{% else %}Election unavailable{% endif %}
+{% if method != 'actual_expenses' %} · {% if estimate == None %}Deduction unavailable{% else %}{{ estimate|money }} deduction{% endif %}{% endif %}</p>
+{% empty %}<p>No qualifying business mileage recorded.</p>{% endfor %}
+<p><strong>Total deductible mileage amount</strong> · {% if figures.mileage_deduction == None %}Unavailable{% else %}{{ figures.mileage_deduction|money }}{% endif %}</p>
+
+{% if figures.posting_warnings %}<h3>Expense Classification Required</h3>
+<ul>{% for row in figures.posting_warnings %}<li><strong>{{ row.tx.description }}</strong> · {{ row.tx.date|date:"F j, Y" }} · {{ row.tx.effective_amount|money }}<br>
+{{ row.tx.subcategory.name }} · {{ row.tx.get_transport_type_display|default:"Transport unspecified" }}{% if row.vehicle %} · {{ row.vehicle }}{% endif %} · Tax year {{ row.tx.date.year }}<br>
+{{ row.heading }}. {{ row.detail }}
+{% if can_manage_tax %}<a class="interactive" href="{{ row.url }}">{{ row.action }}</a>{% if row.missing_class %} · <a href="{% url 'ledger:subcategory_vehicle_tax' row.tx.subcategory_id %}?report_job={{ job.pk }}">Review Subcategory</a>{% endif %}{% endif %}</li>{% endfor %}</ul>{% endif %}
+{% if figures.vehicle_warnings %}<h3>Vehicle Tax Configuration Required</h3>
+<ul>{% for year, name, reason, detail, url in figures.vehicle_warnings.values %}<li><strong>{{ name }} · {{ year }} · {{ reason }}</strong><br>{{ detail }}
+{% if can_manage_tax and url %}<a class="interactive" href="{{ url }}">{% if reason == "Applicable mileage rate missing" %}Edit Mileage Rates{% else %}Edit Annual Tax Record{% endif %}</a>{% endif %}</li>{% endfor %}</ul>{% endif %}
+{% if figures.issues %}<h3>Items for review</h3><ul>{% for issue in figures.issues %}<li>{{ issue }}</li>{% endfor %}</ul>{% endif %}

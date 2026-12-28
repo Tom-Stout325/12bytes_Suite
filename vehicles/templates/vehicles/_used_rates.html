@@ -1,0 +1,3 @@
+{% for period, miles, rate, amount in summary.mileage_rate_periods %}
+<small class="d-block">{{ period }} · {{ miles }} mi · {% if rate == None %}Rate missing{% else %}{{ rate }} USD/mi{% endif %}</small>
+{% endfor %}

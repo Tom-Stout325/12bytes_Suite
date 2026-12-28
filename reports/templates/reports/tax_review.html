@@ -5,6 +5,7 @@
 <div class="container-fluid px-2 px-md-3 py-3">
   <div class="d-flex flex-wrap justify-content-between gap-2 mb-3">
     <h1 class="h4 mb-0">Tax Review</h1>
+    {% if can_correct %}<a class="btn btn-outline-primary" href="{% url 'ledger:transport_history' %}">Historical transportation review</a>{% endif %}
     <a class="btn btn-outline-secondary btn-sm" href="{% url 'reports:home' %}">Back to Reports</a>
   </div>
   <form method="get" class="card card-body mb-3">
@@ -34,6 +35,10 @@
                 <a href="{% url 'ledger:transaction_detail' row.item.posting_id %}">View transaction</a>
                 {% if can_correct and row.book_review %}
                   <a href="{% url 'reports:book_posting_review' row.item.posting_id %}">Review journal treatment</a>
+                {% elif can_correct and row.item.code == "missing_vehicle" or can_correct and row.item.code == "missing_transport" or can_correct and row.item.code == "personal_vehicle_method_unknown" %}
+                  <a href="{% url 'ledger:transaction_update' row.item.posting_id %}">Edit transaction</a>
+                {% elif can_correct and row.item.code == "unresolved_business_allocation" %}
+                  <a href="{% url 'ledger:transaction_vehicle_tax' row.item.posting_id %}">Review expense allocation</a>
                 {% elif can_correct and not row.asset_id %}
                   <a href="{% url 'ledger:transaction_vehicle_tax' row.item.posting_id %}">Review classification</a>
                 {% endif %}
@@ -46,7 +51,7 @@
                   <a href="{% url 'reports:section179_review' row.asset_id %}?from=tax-review&amp;year={{ year }}">Review Section 179 evidence</a>
                 {% endif %}
               {% endif %}
-              {% if row.vehicle_id %}
+              {% if row.vehicle_id and not row.item.posting_id or row.vehicle_id and row.item.code == "missing_or_unconfirmed_election" %}
                 {% if can_correct and row.annual_id %}<a href="{% url 'vehicles:vehicle_year_edit' row.annual_id %}">Annual settings</a>
                 {% elif can_correct %}<a href="{% url 'vehicles:vehicle_year_add' %}?vehicle={{ row.vehicle_id }}&amp;year={{ year }}">Set up annual record</a>
                 {% else %}<a href="{% url 'vehicles:vehicle_detail' row.vehicle_id %}?year={{ year }}">View vehicle</a>{% endif %}

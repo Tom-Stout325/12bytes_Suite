@@ -1,3 +1,5 @@
+from .transport_review import history
+from .job_lifecycle import lifecycle
 from .models import Transaction
 from .vehicle_tax_views import VehicleTaxDecisionView
 from django.urls import path
@@ -28,7 +30,6 @@ from .views import (
     JobDetailView,
     JobCreateView,
     JobUpdateView,
-    JobDeleteView,
     subcategory_requirements,
 )
 
@@ -36,6 +37,7 @@ app_name = "ledger"
 
 urlpatterns = [
     path("transactions/", TransactionListView.as_view(), name="transaction_list"),
+    path("transactions/transport-review/", history, name="transport_history"),
     path("transactions/new/", TransactionCreateView.as_view(), name="transaction_create"),
     path("transactions/<int:pk>/", TransactionDetailView.as_view(), name="transaction_detail"),
     path("transactions/<int:pk>/edit/", TransactionUpdateView.as_view(), name="transaction_update"),
@@ -69,6 +71,8 @@ urlpatterns = [
     path("jobs/new/", JobCreateView.as_view(), name="job_create"),
     path("jobs/<int:pk>/", JobDetailView.as_view(), name="job_detail"),
     path("jobs/<int:pk>/edit/", JobUpdateView.as_view(), name="job_update"),
-    path("jobs/<int:pk>/delete/", JobDeleteView.as_view(), name="job_delete"),
+    path("jobs/<int:pk>/archive/", lifecycle, {"action": "archive"}, name="job_archive"),
+    path("jobs/<int:pk>/restore/", lifecycle, {"action": "restore"}, name="job_restore"),
+    path("jobs/<int:pk>/delete/", lifecycle, {"action": "delete"}, name="job_delete"),
 
 ]
